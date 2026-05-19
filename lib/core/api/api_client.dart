@@ -2,7 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-const String kApiBaseUrl = 'https://pronote-ai-medical-scribe.onrender.com/api';
+const String kApiBaseUrl = 'https://api.pronoteai.com/api';
 const String kTokenStorageKey = 'pronote_auth_token';
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
