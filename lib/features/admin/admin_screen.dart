@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import '../auth/auth_controller.dart';
 
 class AdminScreen extends ConsumerWidget {
@@ -14,16 +14,8 @@ class AdminScreen extends ConsumerWidget {
     final isAdmin = user?.isAdmin ?? false;
 
     if (!isAdmin) {
-      return Scaffold(
-        backgroundColor: AppColors.bgPrimary,
-        appBar: AppBar(
-          title: const Text('Admin'),
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            onPressed: () => context.go('/dashboard'),
-          ),
-        ),
-        body: const Center(
+      return const AppShell(
+        body: Center(
           child: Padding(
             padding: EdgeInsets.all(32),
             child: Column(
@@ -46,19 +38,14 @@ class AdminScreen extends ConsumerWidget {
       );
     }
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
-      appBar: AppBar(
-        title: const Text('Admin'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go('/dashboard'),
-        ),
-      ),
+    return AppShell(
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           children: [
+            const Text('Admin',
+                style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(

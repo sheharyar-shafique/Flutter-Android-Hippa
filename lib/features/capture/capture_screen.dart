@@ -1,37 +1,46 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/data/default_templates.dart';
-import '../../core/models/template.dart';
+import '../../core/data/section_defaults.dart';
+import '../../core/models/note.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
+import '../notes/notes_controller.dart';
 import '../templates/templates_controller.dart';
 import 'recording_controller.dart';
 
-/// Mirrors frontend/src/pages/CapturePage.tsx 1:1. Mobile concession:
-/// the right-hand Settings panel renders BELOW the recording panel
-/// instead of beside it.
+/// Mirrors frontend/src/pages/CapturePage.tsx (Twofold-style mobile layout):
+///
+///   • Bottom tab bar: "New Visit" | "Notes" (with unread badge)
+///   • Notes tab: All/Unread tabs + search + date-grouped list
+///   • New Visit tab: patient (autocomplete + New Patient modal), template,
+///     session type, Capture Conversation split button with a dropdown menu
+///     (Dictate / Text to Note / Upload)
+///   • Recording: "Listening" headline + live level bars + END pill w/ timer
+///   • Processing: spinner + stage text
 
-/// Sections that default to paragraph styling (narrative text).
-/// All other sections default to bullet-point styling.
-const _kParagraphSections = {
-  'Subjective', 'Chief Complaint', 'HPI',
-  'History of Present Illness', 'Medical Decision Making',
-};
+// Web capture page accent — indigo, not the brand emerald.
+const _indigo300 = Color(0xFFA5B4FC);
+const _indigo400 = Color(0xFF818CF8);
+const _indigo500 = Color(0xFF6366F1);
+const _indigo600 = Color(0xFF4F46E5);
 
-/// Generates default per-section formatting preferences for built-in
-/// templates that don't have explicit sectionSettings stored.
-List<SectionSetting> _defaultSectionSettings(List<String> sections) {
-  return sections
-      .map((title) => SectionSetting(
-            title: title,
-            verbosity: 'detailed',
-            styling: _kParagraphSections.contains(title)
-                ? 'paragraph'
-                : 'bullet',
-          ))
-      .toList();
+const _kPronouns = ['She/Her', 'He/Him', 'They/Them'];
+
+enum _MobileView { visit, notes }
+
+/// Short title for a note in the panel — topic, else template name.
+String _noteTitle(ClinicalNote note) {
+  final topic = note.content.topic ?? note.content.customSections['topic'];
+  if (topic != null && topic.trim().isNotEmpty) return topic.trim();
+  final tpl =
+      kDefaultTemplates.where((t) => t.id == note.templateId).firstOrNull;
+  return tpl?.name ?? note.templateId ?? 'Clinical Note';
 }
+
 class CaptureScreen extends ConsumerStatefulWidget {
   const CaptureScreen({super.key});
 
@@ -39,9 +48,25 @@ class CaptureScreen extends ConsumerStatefulWidget {
   ConsumerState<CaptureScreen> createState() => _CaptureScreenState();
 }
 
-class _CaptureScreenState extends ConsumerState<CaptureScreen> with SingleTickerProviderStateMixin {
+class _CaptureScreenState extends ConsumerState<CaptureScreen>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _shakeCtrl;
   bool _showShake = false;
+
+  _MobileView _view = _MobileView.visit;
+
+  // Notes panel state
+  String _notesTab = 'all'; // 'all' | 'unread'
+  final _notesSearchCtrl = TextEditingController();
+
+  // Form state
+  final _patientCtrl = TextEditingController();
+  final _patientFocus = FocusNode();
+  bool _showPatientSuggestions = false;
+  String _sessionType = 'in-person'; // 'in-person' | 'virtual'
+  bool _usingHeadphones = false;
+
+  final MenuController _captureMenu = MenuController();
 
   @override
   void initState() {
@@ -50,33 +75,19 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> with SingleTicker
       duration: const Duration(milliseconds: 400),
       vsync: this,
     );
+    _patientCtrl.text = ref.read(recordingControllerProvider).patientName;
+    _patientFocus.addListener(() {
+      setState(() => _showPatientSuggestions = _patientFocus.hasFocus);
+    });
   }
 
   @override
   void dispose() {
     _shakeCtrl.dispose();
+    _notesSearchCtrl.dispose();
+    _patientCtrl.dispose();
+    _patientFocus.dispose();
     super.dispose();
-  }
-
-  String _formatTime(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    final h = d.inHours;
-    return h > 0 ? '${h.toString().padLeft(2, '0')}:$m:$s' : '$m:$s';
-  }
-
-  Future<void> _onStop() async {
-    final state = ref.read(recordingControllerProvider);
-    if (!state.meetsMinDuration) {
-      _triggerShake();
-      _toast(
-        'Please record for at least 20 seconds. ${state.remainingMin.inSeconds}s remaining.',
-        color: AppColors.danger,
-      );
-      return;
-    }
-    final ok = await ref.read(recordingControllerProvider.notifier).stop();
-    if (!ok) _triggerShake();
   }
 
   void _triggerShake() {
@@ -87,1495 +98,1418 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> with SingleTicker
   }
 
   void _toast(String msg, {required Color color}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: color,
-        content: Text(msg, style: const TextStyle(color: Colors.white)),
-        behavior: SnackBarBehavior.floating,
-      ),
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      backgroundColor: color,
+      content: Text(msg, style: const TextStyle(color: Colors.white)),
+      behavior: SnackBarBehavior.floating,
+    ));
+  }
+
+  Future<void> _startRecording() async {
+    final name = _patientCtrl.text.trim();
+    if (name.isEmpty) {
+      _toast('Please enter the patient name before recording.',
+          color: AppColors.danger);
+      return;
+    }
+    ref.read(recordingControllerProvider.notifier).setPatient(name: name);
+    await ref.read(recordingControllerProvider.notifier).start();
+  }
+
+  Future<void> _stopRecording() async {
+    final ok = await ref.read(recordingControllerProvider.notifier).stop();
+    if (!ok) _triggerShake();
+  }
+
+  Future<void> _openNewPatientModal() async {
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (_) => const _NewPatientDialog(),
     );
+    if (result != null) {
+      setState(() => _patientCtrl.text = result.$1);
+      ref.read(recordingControllerProvider.notifier).setPatient(
+            name: result.$1,
+            pronoun: result.$2 == '-' ? '' : result.$2,
+          );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(recordingControllerProvider);
+    final notesState = ref.watch(notesListControllerProvider);
+    final unreadCount = notesState.notes.where((n) => !n.isRead).length;
 
-    // Auto-navigate to the new note when upload completes — same path as
-    // the web (CapturePage.tsx:345).
+    // Auto-navigate to the new note when generation completes — then reset so
+    // returning to Capture shows a fresh form (mirrors web handleStopRecording).
     ref.listen<RecordingState>(recordingControllerProvider, (prev, next) {
       if (next.phase == RecordingPhase.done && next.createdNote != null) {
-        context.go('/notes/${next.createdNote!.id}');
+        final id = next.createdNote!.id;
+        ref.read(recordingControllerProvider.notifier).reset();
+        ref.read(recordingControllerProvider.notifier).clearPatient();
+        ref.read(notesListControllerProvider.notifier).refresh();
+        _patientCtrl.clear();
+        context.go('/notes/$id');
       }
-      if (next.phase == RecordingPhase.error && next.error != null) {
+      if (next.phase == RecordingPhase.error &&
+          next.error != null &&
+          next.error != prev?.error) {
         _toast(next.error!, color: AppColors.danger);
       }
     });
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
-      appBar: AppBar(
-        title: const Text('Capture Conversation'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-        ),
-      ),
+    final isProcessing = state.phase == RecordingPhase.finalising ||
+        state.phase == RecordingPhase.uploading;
+
+    return AppShell(
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 4, 4, 14),
-                child: Text(
-                  "Record your patient visit and we'll auto-generate clinical notes.",
-                  style: TextStyle(color: AppColors.slate400, fontSize: 13.5),
-                ),
-              ),
-
-              // Recording panel — slate gradient card
-              _RecordingPanel(
-                state: state,
-                showShake: _showShake,
-                shakeAnim: _shakeCtrl,
-                formatTime: _formatTime,
-                onStart: () => ref.read(recordingControllerProvider.notifier).start(),
-                onPause: () => ref.read(recordingControllerProvider.notifier).pause(),
-                onResume: () => ref.read(recordingControllerProvider.notifier).resume(),
-                onStop: _onStop,
-                onReset: () {
-                  ref.read(recordingControllerProvider.notifier).reset();
-                  _toast('Recording reset', color: AppColors.emerald500);
-                },
-                onPickPatient: () => _showPatientPicker(context, state),
-                onClearPatient: () =>
-                    ref.read(recordingControllerProvider.notifier).clearPatient(),
-              ),
-
-              const SizedBox(height: 14),
-
-              // Settings panel (Note Settings + Session Info)
-              _SettingsPanel(state: state),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showPatientPicker(BuildContext context, RecordingState state) async {
-    if (state.isActive || state.phase == RecordingPhase.uploading || state.phase == RecordingPhase.finalising) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppColors.slate800,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => _PatientPickerSheet(
-        onPicked: (name) {
-          ref.read(recordingControllerProvider.notifier).setPatient(name: name);
-        },
-        onNewPatient: () async {
-          Navigator.pop(ctx);
-          await _showNewPatientDialog(context);
-        },
-      ),
-    );
-  }
-
-  Future<void> _showNewPatientDialog(BuildContext context) async {
-    final nameCtrl = TextEditingController();
-    String pronoun = '-';
-    final result = await showDialog<({String name, String pronoun})?>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSt) => AlertDialog(
-          backgroundColor: AppColors.slate900,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('New Patient',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 18)),
-              SizedBox(height: 4),
-              Text("Please add the patient's name and pronoun",
-                  style: TextStyle(color: AppColors.slate400, fontSize: 12.5, fontWeight: FontWeight.normal)),
-            ],
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 110,
-                      child: DropdownButtonFormField<String>(
-                        value: pronoun,
-                        dropdownColor: AppColors.slate800,
-                        iconEnabledColor: AppColors.slate400,
-                        items: const ['-', 'She/Her', 'He/Him', 'They/Them']
-                            .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                            .toList(),
-                        onChanged: (v) => setSt(() => pronoun = v ?? '-'),
-                        decoration: InputDecoration(
-                          filled: true,
-                          fillColor: const Color(0x0DFFFFFF),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                          ),
-                        ),
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: nameCtrl,
-                        autofocus: true,
-                        style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                        decoration: InputDecoration(
-                          hintText: 'Patient Name',
-                          hintStyle: const TextStyle(color: AppColors.slate500),
-                          filled: true,
-                          fillColor: const Color(0x0DFFFFFF),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+        child: Column(
+          children: [
+            Expanded(
+              child: _view == _MobileView.notes
+                  ? _NotesPanel(
+                      notesState: notesState,
+                      tab: _notesTab,
+                      searchCtrl: _notesSearchCtrl,
+                      onTabChanged: (t) => setState(() => _notesTab = t),
+                      onChanged: () => setState(() {}),
+                    )
+                  : _buildCaptureBody(state, isProcessing),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, null),
-              style: TextButton.styleFrom(foregroundColor: AppColors.slate400),
-              child: const Text('Cancel'),
-            ),
-            DecoratedBox(
+            // ═══ Bottom tab bar: New Visit | Notes ═══
+            Container(
               decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [Color(0xFF8B5CF6), Color(0xFF7C3AED)]),
-                borderRadius: BorderRadius.circular(12),
+                color: AppColors.slate900.withValues(alpha: 0.95),
+                border: const Border(
+                    top: BorderSide(color: Color(0x99334155))),
               ),
-              child: TextButton(
-                style: TextButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                ),
-                onPressed: () {
-                  if (nameCtrl.text.trim().isEmpty) return;
-                  Navigator.pop(ctx, (name: nameCtrl.text.trim(), pronoun: pronoun));
-                },
-                child: const Text('Create', style: TextStyle(fontWeight: FontWeight.w800)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (result != null) {
-      ref.read(recordingControllerProvider.notifier).setPatient(
-            name: result.name,
-            pronoun: result.pronoun == '-' ? '' : result.pronoun,
-          );
-      _toast('Patient added!', color: AppColors.emerald500);
-    }
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Recording panel
-// ─────────────────────────────────────────────────────────────────
-
-class _RecordingPanel extends StatelessWidget {
-  final RecordingState state;
-  final bool showShake;
-  final AnimationController shakeAnim;
-  final String Function(Duration) formatTime;
-  final VoidCallback onStart;
-  final VoidCallback onPause;
-  final VoidCallback onResume;
-  final VoidCallback onStop;
-  final VoidCallback onReset;
-  final VoidCallback onPickPatient;
-  final VoidCallback onClearPatient;
-
-  const _RecordingPanel({
-    required this.state,
-    required this.showShake,
-    required this.shakeAnim,
-    required this.formatTime,
-    required this.onStart,
-    required this.onPause,
-    required this.onResume,
-    required this.onStop,
-    required this.onReset,
-    required this.onPickPatient,
-    required this.onClearPatient,
-  });
-
-  bool get _isProcessing =>
-      state.phase == RecordingPhase.uploading ||
-      state.phase == RecordingPhase.finalising;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.slate900, AppColors.slate800, AppColors.slate900],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.3),
-            blurRadius: 24,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          _PatientField(
-            state: state,
-            onPick: onPickPatient,
-            onClear: onClearPatient,
-          ),
-          const SizedBox(height: 22),
-          _TimerDisplay(state: state, isProcessing: _isProcessing, formatTime: formatTime),
-          const SizedBox(height: 22),
-          _Controls(
-            state: state,
-            isProcessing: _isProcessing,
-            showShake: showShake,
-            shakeAnim: shakeAnim,
-            onStart: onStart,
-            onPause: onPause,
-            onResume: onResume,
-            onStop: onStop,
-            onReset: onReset,
-          ),
-          const SizedBox(height: 24),
-          const _TipsCard(),
-          if (state.phase == RecordingPhase.idle) ...[
-            const SizedBox(height: 12),
-            _DemoButton(),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Patient name field
-// ─────────────────────────────────────────────────────────────────
-
-class _PatientField extends StatelessWidget {
-  final RecordingState state;
-  final VoidCallback onPick;
-  final VoidCallback onClear;
-
-  const _PatientField({
-    required this.state,
-    required this.onPick,
-    required this.onClear,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final filled = state.patientName.isNotEmpty;
-    final disabled = state.isActive ||
-        state.phase == RecordingPhase.uploading ||
-        state.phase == RecordingPhase.finalising;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(bottom: 6, left: 2),
-          child: Row(
-            children: [
-              Icon(Icons.person_outline, size: 13, color: AppColors.slate400),
-              SizedBox(width: 5),
-              Text(
-                'Patient Name',
-                style: TextStyle(
-                  color: AppColors.slate300,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.3,
-                ),
-              ),
-              SizedBox(width: 4),
-              Text('*',
-                  style: TextStyle(
-                    color: AppColors.danger,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 12,
-                  )),
-            ],
-          ),
-        ),
-        Opacity(
-          opacity: disabled ? 0.6 : 1,
-          child: Material(
-            color: filled ? AppColors.emerald500.withValues(alpha: 0.06) : const Color(0x0DFFFFFF),
-            borderRadius: BorderRadius.circular(14),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: disabled ? null : onPick,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: filled
-                        ? AppColors.emerald500.withValues(alpha: 0.4)
-                        : const Color(0x1FFFFFFF),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        filled ? state.patientName : 'Click to add patient…',
-                        style: TextStyle(
-                          color: filled ? Colors.white : AppColors.slate500,
-                          fontSize: 13.5,
-                          fontWeight: filled ? FontWeight.w600 : FontWeight.normal,
-                        ),
-                      ),
-                    ),
-                    if (state.patientPronoun.isNotEmpty) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0x338B5CF6),
-                          borderRadius: BorderRadius.circular(50),
-                          border: Border.all(color: const Color(0x4D8B5CF6)),
-                        ),
-                        child: Text(state.patientPronoun,
-                            style: const TextStyle(
-                              color: Color(0xFFC4B5FD),
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                            )),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    if (filled && !disabled)
-                      InkWell(
-                        onTap: onClear,
-                        borderRadius: BorderRadius.circular(50),
-                        child: const Padding(
-                          padding: EdgeInsets.all(2),
-                          child: Icon(Icons.close, size: 16, color: AppColors.slate500),
-                        ),
-                      )
-                    else if (!filled)
-                      const Icon(Icons.expand_more, size: 16, color: AppColors.slate500),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Timer display
-// ─────────────────────────────────────────────────────────────────
-
-class _TimerDisplay extends StatelessWidget {
-  final RecordingState state;
-  final bool isProcessing;
-  final String Function(Duration) formatTime;
-
-  const _TimerDisplay({
-    required this.state,
-    required this.isProcessing,
-    required this.formatTime,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (isProcessing) {
-      final msg = state.processingMessage.isNotEmpty
-          ? state.processingMessage
-          : (state.phase == RecordingPhase.uploading
-              ? 'Uploading audio… ${(state.uploadProgress * 100).clamp(0, 100).toStringAsFixed(0)}%'
-              : 'Processing your recording…');
-      return Column(
-        children: [
-          const SizedBox(
-            width: 56,
-            height: 56,
-            child: CircularProgressIndicator(strokeWidth: 4, color: AppColors.emerald400),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'Generating note',
-            style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-        ],
-      );
-    }
-
-    final isActive = state.isActive;
-    final amber = !state.meetsMinDuration && isActive;
-
-    return Column(
-      children: [
-        Text(
-          formatTime(state.elapsed),
-          style: TextStyle(
-            color: amber ? AppColors.warning : Colors.white,
-            fontSize: 56,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -1.5,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        const SizedBox(height: 6),
-        if (isActive && !state.meetsMinDuration) ...[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.access_time, size: 13, color: AppColors.warning),
-              const SizedBox(width: 4),
-              Text(
-                'MINIMUM: ${state.remainingMin.inSeconds}s REMAINING',
-                style: const TextStyle(
-                  color: AppColors.warning,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: 220,
-            height: 5,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(50),
-              child: LinearProgressIndicator(
-                value: state.minProgress,
-                minHeight: 5,
-                backgroundColor: const Color(0x1AFFFFFF),
-                color: AppColors.warning,
-              ),
-            ),
-          ),
-        ] else if (isActive && state.meetsMinDuration)
-          const Text(
-            '✓ Minimum reached — stop when ready',
-            style: TextStyle(
-              color: AppColors.emerald400,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        const SizedBox(height: 10),
-        if (state.phase == RecordingPhase.recording) ...[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 10,
-                height: 10,
-                decoration: const BoxDecoration(
-                  color: AppColors.danger,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 7),
-              const Text(
-                'Recording',
-                style: TextStyle(
-                  color: AppColors.danger,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ] else if (state.phase == RecordingPhase.paused)
-          const Text(
-            'Paused',
-            style: TextStyle(color: AppColors.warning, fontSize: 13, fontWeight: FontWeight.w700),
-          )
-        else if (state.phase == RecordingPhase.idle)
-          const Text(
-            'Ready to record',
-            style: TextStyle(color: AppColors.slate400, fontSize: 13),
-          )
-        else if (state.phase == RecordingPhase.error && state.error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(
-              state.error!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: AppColors.danger, fontSize: 12, height: 1.4),
-            ),
-          ),
-        if (state.warnApproachingLimit && state.phase == RecordingPhase.recording) ...[
-          const SizedBox(height: 8),
-          const Text(
-            '⏰ Recording will auto-stop in 5 minutes (2-hour max)',
-            style: TextStyle(color: AppColors.warning, fontSize: 11, fontWeight: FontWeight.w700),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Controls (Mic / Pause / Stop / Resume / Reset)
-// ─────────────────────────────────────────────────────────────────
-
-class _Controls extends StatelessWidget {
-  final RecordingState state;
-  final bool isProcessing;
-  final bool showShake;
-  final AnimationController shakeAnim;
-  final VoidCallback onStart;
-  final VoidCallback onPause;
-  final VoidCallback onResume;
-  final VoidCallback onStop;
-  final VoidCallback onReset;
-
-  const _Controls({
-    required this.state,
-    required this.isProcessing,
-    required this.showShake,
-    required this.shakeAnim,
-    required this.onStart,
-    required this.onPause,
-    required this.onResume,
-    required this.onStop,
-    required this.onReset,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (isProcessing) return const SizedBox.shrink();
-    if (state.phase == RecordingPhase.idle || state.phase == RecordingPhase.error) {
-      return _BigMicButton(onTap: onStart);
-    }
-    if (state.phase == RecordingPhase.recording) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _CircleButton(
-            icon: Icons.pause,
-            color: AppColors.warning,
-            background: AppColors.warning.withValues(alpha: 0.18),
-            border: AppColors.warning,
-            size: 60,
-            onTap: onPause,
-          ),
-          const SizedBox(width: 16),
-          _ShakeBox(
-            running: showShake,
-            controller: shakeAnim,
-            child: _StopButton(meetsMin: state.meetsMinDuration, onTap: onStop, remaining: state.remainingMin),
-          ),
-        ],
-      );
-    }
-    if (state.phase == RecordingPhase.paused) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _CircleButton(
-            icon: Icons.play_arrow,
-            color: AppColors.emerald400,
-            background: AppColors.emerald500.withValues(alpha: 0.18),
-            border: AppColors.emerald400,
-            size: 60,
-            onTap: onResume,
-          ),
-          const SizedBox(width: 14),
-          _ShakeBox(
-            running: showShake,
-            controller: shakeAnim,
-            child: _StopButton(meetsMin: state.meetsMinDuration, onTap: onStop, remaining: state.remainingMin),
-          ),
-          const SizedBox(width: 14),
-          _CircleButton(
-            icon: Icons.refresh,
-            color: AppColors.slate400,
-            background: const Color(0x1AFFFFFF),
-            border: const Color(0x33FFFFFF),
-            size: 56,
-            onTap: onReset,
-          ),
-        ],
-      );
-    }
-    return const SizedBox.shrink();
-  }
-}
-
-class _BigMicButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _BigMicButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 96,
-      height: 96,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          // Pulse ring
-          TweenAnimationBuilder<double>(
-            tween: Tween(begin: 1.0, end: 1.3),
-            duration: const Duration(seconds: 2),
-            curve: Curves.easeInOut,
-            builder: (_, scale, __) => Transform.scale(
-              scale: scale,
-              child: Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.emerald500.withValues(alpha: 0.12),
-                ),
-              ),
-            ),
-            onEnd: () {},
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: kEmeraldGradient,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.emerald500.withValues(alpha: 0.5),
-                  blurRadius: 28,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: onTap,
-                child: const SizedBox(
-                  width: 96,
-                  height: 96,
-                  child: Center(
-                    child: Icon(Icons.mic, color: Colors.white, size: 40),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StopButton extends StatelessWidget {
-  final bool meetsMin;
-  final VoidCallback onTap;
-  final Duration remaining;
-  const _StopButton({required this.meetsMin, required this.onTap, required this.remaining});
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      clipBehavior: Clip.none,
-      alignment: Alignment.center,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: meetsMin ? AppColors.danger : const Color(0xFF475569),
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: (meetsMin ? AppColors.danger : Colors.black)
-                    .withValues(alpha: 0.4),
-                blurRadius: 22,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Opacity(
-            opacity: meetsMin ? 1 : 0.6,
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: onTap,
-                child: const SizedBox(
-                  width: 96,
-                  height: 96,
-                  child: Center(
-                    child: Icon(Icons.stop, color: Colors.white, size: 36),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        if (!meetsMin)
-          Positioned(
-            bottom: -22,
-            child: Text(
-              '${remaining.inSeconds}s left',
-              style: const TextStyle(
-                color: AppColors.warning,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _CircleButton extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final Color background;
-  final Color border;
-  final double size;
-  final VoidCallback onTap;
-
-  const _CircleButton({
-    required this.icon,
-    required this.color,
-    required this.background,
-    required this.border,
-    required this.size,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Material(
-        color: background,
-        shape: const CircleBorder(),
-        child: Ink(
-          decoration: ShapeDecoration(
-            color: background,
-            shape: CircleBorder(side: BorderSide(color: border, width: 2)),
-          ),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap,
-            child: Center(child: Icon(icon, color: color, size: size * 0.4)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ShakeBox extends StatelessWidget {
-  final bool running;
-  final AnimationController controller;
-  final Widget child;
-  const _ShakeBox({required this.running, required this.controller, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    if (!running) return child;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (_, c) {
-        final t = controller.value;
-        // Sinusoidal shake — amplitude tapers off so the card doesn't rattle
-        // forever after the user releases.
-        final dx = 8 * (1 - t) *
-            (t < 0.25
-                ? 1
-                : t < 0.5
-                    ? -1
-                    : t < 0.75
-                        ? 1
-                        : -1);
-        return Transform.translate(offset: Offset(dx, 0), child: c);
-      },
-      child: child,
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Tips card + demo button
-// ─────────────────────────────────────────────────────────────────
-
-class _TipsCard extends StatelessWidget {
-  const _TipsCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0x0DFFFFFF),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0x14FFFFFF)),
-      ),
-      child: const Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '💡 Tips for best results',
-            style: TextStyle(
-              color: AppColors.emerald400,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          SizedBox(height: 8),
-          _TipLine(text: 'Minimum 20 seconds required per recording', highlight: true),
-          _TipLine(text: 'Speak clearly and at a natural pace'),
-          _TipLine(text: 'Minimize background noise'),
-          _TipLine(text: 'State important details explicitly'),
-        ],
-      ),
-    );
-  }
-}
-
-class _TipLine extends StatelessWidget {
-  final String text;
-  final bool highlight;
-  const _TipLine({required this.text, this.highlight = false});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '• ',
-            style: TextStyle(color: AppColors.slate400, fontSize: 12.5),
-          ),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                color: highlight ? AppColors.warning : AppColors.slate400,
-                fontSize: 12.5,
-                fontWeight: highlight ? FontWeight.w700 : FontWeight.normal,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DemoButton extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0x12A78BFA),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () {
-          // Demo session route not implemented yet on the app side.
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              backgroundColor: Color(0xFF8B5CF6),
-              content: Text('Demo session coming soon.', style: TextStyle(color: Colors.white)),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        },
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0x338B5CF6)),
-          ),
-          child: const Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.play_arrow, size: 14, color: Color(0xFFA78BFA)),
-              SizedBox(width: 6),
-              Text(
-                'New to Pronote? Try a demo session',
-                style: TextStyle(
-                  color: Color(0xFFA78BFA),
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Settings panel
-// ─────────────────────────────────────────────────────────────────
-
-class _SettingsPanel extends ConsumerWidget {
-  final RecordingState state;
-  const _SettingsPanel({required this.state});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final templatesState = ref.watch(templatesControllerProvider);
-    final myTemplates = templatesState.myTemplates.isEmpty
-        ? templatesState.allTemplates
-        : templatesState.myTemplates;
-
-    final selected = myTemplates.firstWhere(
-      (t) => t.id == state.selectedTemplateId,
-      orElse: () => myTemplates.isNotEmpty ? myTemplates.first : kDefaultTemplates.first,
-    );
-
-    return Column(
-      children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0x0AFFFFFF),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0x14FFFFFF)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+              child: Row(
                 children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFFFBBF24), Color(0xFFF97316)],
-                      ),
-                      borderRadius: BorderRadius.circular(10),
+                  Expanded(
+                    child: _TabBarButton(
+                      icon: Icons.note_add_outlined,
+                      label: 'New Visit',
+                      active: _view == _MobileView.visit,
+                      onTap: () => setState(() => _view = _MobileView.visit),
                     ),
-                    child: const Icon(Icons.description, color: Colors.white, size: 16),
                   ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Note Settings',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
+                  Container(width: 1, height: 48, color: const Color(0x99334155)),
+                  Expanded(
+                    child: _TabBarButton(
+                      icon: Icons.list,
+                      label: 'Notes',
+                      active: _view == _MobileView.notes,
+                      badge: unreadCount,
+                      onTap: () => setState(() => _view = _MobileView.notes),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              _TemplateDropdown(
-                templates: myTemplates,
-                selectedId: state.selectedTemplateId,
-                onChanged: (id) {
-                  if (id != null) {
-                    final tpl = myTemplates.firstWhere(
-                      (t) => t.id == id,
-                      orElse: () => myTemplates.first,
-                    );
-                    // Use saved sectionSettings if available, otherwise
-                    // auto-generate defaults (paragraph for narrative
-                    // sections, bullet for the rest — matches web).
-                    final settings = tpl.sectionSettings ??
-                        _defaultSectionSettings(tpl.sections);
-                    ref.read(recordingControllerProvider.notifier).setTemplate(
-                      id,
-                      sectionSettings: settings,
-                    );
-                  }
-                },
-              ),
-              const SizedBox(height: 14),
-              const Divider(color: Color(0x14FFFFFF), height: 1),
-              const SizedBox(height: 12),
-              const Text(
-                'Template Sections',
-                style: TextStyle(
-                  color: AppColors.slate300,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.3,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCaptureBody(RecordingState state, bool isProcessing) {
+    if (isProcessing) return _ProcessingView(state: state);
+    if (state.isActive) {
+      return _RecordingView(
+        state: state,
+        sessionType: _sessionType,
+        showShake: _showShake,
+        shakeAnim: _shakeCtrl,
+        onStop: _stopRecording,
+        onPause: () => ref.read(recordingControllerProvider.notifier).pause(),
+        onResume: () => ref.read(recordingControllerProvider.notifier).resume(),
+        onDiscard: () async {
+          await ref.read(recordingControllerProvider.notifier).reset();
+        },
+      );
+    }
+    return _buildForm(state);
+  }
+
+  // ── IDLE: capture form ────────────────────────────────────────────────────
+  Widget _buildForm(RecordingState state) {
+    final templatesState = ref.watch(templatesControllerProvider);
+    final myTemplates = templatesState.myTemplates.isEmpty
+        ? templatesState.allTemplates
+        : templatesState.myTemplates;
+    final selectedId = myTemplates.any((t) => t.id == state.selectedTemplateId)
+        ? state.selectedTemplateId
+        : (myTemplates.isNotEmpty ? myTemplates.first.id : 'soap');
+
+    final names = ref.watch(recentPatientNamesProvider).value ?? const <String>[];
+    final query = _patientCtrl.text.trim().toLowerCase();
+    final suggestions = names
+        .where((n) => query.isEmpty || n.toLowerCase().contains(query))
+        .take(8)
+        .toList();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 512),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Patient Name — underline field with clear button
+              TextField(
+                controller: _patientCtrl,
+                focusNode: _patientFocus,
+                onChanged: (_) => setState(() {}),
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: 'Patient Name',
+                  hintStyle:
+                      const TextStyle(color: AppColors.slate500, fontSize: 14),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+                  enabledBorder: const UnderlineInputBorder(
+                    borderSide: BorderSide(color: AppColors.slate600),
+                  ),
+                  focusedBorder: const UnderlineInputBorder(
+                    borderSide: BorderSide(color: _indigo400),
+                  ),
+                  suffixIcon: _patientCtrl.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close,
+                              size: 14, color: AppColors.slate500),
+                          onPressed: () {
+                            setState(() => _patientCtrl.clear());
+                            ref
+                                .read(recordingControllerProvider.notifier)
+                                .clearPatient();
+                          },
+                        )
+                      : null,
                 ),
               ),
-              const SizedBox(height: 8),
-              if (selected.sections.isEmpty)
-                const Text(
-                  'No sections defined yet',
-                  style: TextStyle(
-                    color: AppColors.slate500,
-                    fontSize: 12.5,
-                    fontStyle: FontStyle.italic,
+
+              // Patient autocomplete suggestions
+              if (_showPatientSuggestions && names.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  decoration: BoxDecoration(
+                    color: AppColors.slate800.withValues(alpha: 0.97),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0x1FFFFFFF)),
                   ),
-                )
-              else
-                ...selected.sections.map(
-                  (s) => Padding(
-                    padding: const EdgeInsets.only(bottom: 5),
-                    child: Row(
+                  child: SingleChildScrollView(
+                    child: Column(
                       children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: AppColors.emerald500,
-                            shape: BoxShape.circle,
+                        for (final name in suggestions)
+                          InkWell(
+                            onTap: () {
+                              setState(() {
+                                _patientCtrl.text = name;
+                                _patientFocus.unfocus();
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 10),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 24,
+                                    height: 24,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          _indigo500.withValues(alpha: 0.2),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        name.isNotEmpty
+                                            ? name[0].toUpperCase()
+                                            : '?',
+                                        style: const TextStyle(
+                                            color: _indigo400,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14)),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            s,
-                            style: const TextStyle(color: AppColors.slate400, fontSize: 12.5),
+                        const Divider(color: Color(0x14FFFFFF), height: 1),
+                        InkWell(
+                          onTap: () {
+                            _patientFocus.unfocus();
+                            _openNewPatientModal();
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 12),
+                            child: Row(
+                              children: [
+                                Icon(Icons.add, size: 14, color: _indigo400),
+                                SizedBox(width: 8),
+                                Text('New Patient',
+                                    style: TextStyle(
+                                        color: _indigo400,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600)),
+                              ],
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0x0AFFFFFF),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0x14FFFFFF)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Session Info',
-                style: TextStyle(color: Colors.white, fontSize: 14.5, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 10),
-              _InfoRow(
-                label: 'Status',
-                value: _statusLabel(state.phase),
-                badgeBg: _statusBg(state.phase),
-                badgeBorder: _statusBorder(state.phase),
-                badgeFg: _statusFg(state.phase),
-              ),
-              const SizedBox(height: 8),
-              _InfoRow(
-                label: 'Duration',
-                value: _durationStr(state.elapsed),
-                isMono: true,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
+              const SizedBox(height: 20),
 
-  String _statusLabel(RecordingPhase p) => switch (p) {
-        RecordingPhase.idle => 'Idle',
-        RecordingPhase.recording => 'Recording',
-        RecordingPhase.paused => 'Paused',
-        RecordingPhase.finalising => 'Finalising',
-        RecordingPhase.uploading => 'Uploading',
-        RecordingPhase.done => 'Completed',
-        RecordingPhase.error => 'Error',
-      };
-
-  Color _statusFg(RecordingPhase p) {
-    switch (p) {
-      case RecordingPhase.recording:
-        return AppColors.danger;
-      case RecordingPhase.paused:
-      case RecordingPhase.finalising:
-      case RecordingPhase.uploading:
-        return AppColors.warning;
-      case RecordingPhase.done:
-        return AppColors.emerald400;
-      case RecordingPhase.error:
-        return AppColors.danger;
-      default:
-        return AppColors.slate400;
-    }
-  }
-
-  Color _statusBg(RecordingPhase p) => _statusFg(p).withValues(alpha: 0.18);
-  Color _statusBorder(RecordingPhase p) => _statusFg(p).withValues(alpha: 0.4);
-
-  String _durationStr(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    final h = d.inHours;
-    return h > 0 ? '${h.toString().padLeft(2, '0')}:$m:$s' : '$m:$s';
-  }
-}
-
-class _TemplateDropdown extends StatelessWidget {
-  final List<NoteTemplate> templates;
-  final String selectedId;
-  final ValueChanged<String?> onChanged;
-
-  const _TemplateDropdown({
-    required this.templates,
-    required this.selectedId,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final hasSelected = templates.any((t) => t.id == selectedId);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(bottom: 6, left: 2),
-          child: Text(
-            'Template',
-            style: TextStyle(
-              color: AppColors.slate400,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-            ),
-          ),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: const Color(0x0DFFFFFF),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0x14FFFFFF)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              isExpanded: true,
-              value: hasSelected ? selectedId : (templates.isNotEmpty ? templates.first.id : null),
-              dropdownColor: AppColors.slate800,
-              iconEnabledColor: AppColors.slate400,
-              style: const TextStyle(color: Colors.white, fontSize: 13.5),
-              items: templates
-                  .map((t) => DropdownMenuItem(value: t.id, child: Text(t.name)))
-                  .toList(),
-              onChanged: onChanged,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color? badgeBg;
-  final Color? badgeBorder;
-  final Color? badgeFg;
-  final bool isMono;
-
-  const _InfoRow({
-    required this.label,
-    required this.value,
-    this.badgeBg,
-    this.badgeBorder,
-    this.badgeFg,
-    this.isMono = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isBadge = badgeBg != null;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: const TextStyle(color: AppColors.slate400, fontSize: 12.5)),
-        if (isBadge)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(50),
-              border: Border.all(color: badgeBorder!),
-            ),
-            child: Text(
-              value,
-              style: TextStyle(
-                color: badgeFg,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.3,
-              ),
-            ),
-          )
-        else
-          Text(
-            value,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-              fontFeatures: isMono ? const [FontFeature.tabularFigures()] : null,
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────
-// Patient picker bottom sheet
-// ─────────────────────────────────────────────────────────────────
-
-class _PatientPickerSheet extends ConsumerStatefulWidget {
-  final ValueChanged<String> onPicked;
-  final VoidCallback onNewPatient;
-
-  const _PatientPickerSheet({required this.onPicked, required this.onNewPatient});
-
-  @override
-  ConsumerState<_PatientPickerSheet> createState() => _PatientPickerSheetState();
-}
-
-class _PatientPickerSheetState extends ConsumerState<_PatientPickerSheet> {
-  final _searchCtrl = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final names = ref.watch(recentPatientNamesProvider);
-
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          12,
-          16,
-          MediaQuery.of(context).viewInsets.bottom + 12,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 14),
-              decoration: BoxDecoration(
-                color: AppColors.slate500,
-                borderRadius: BorderRadius.circular(50),
-              ),
-            ),
-            TextField(
-              controller: _searchCtrl,
-              autofocus: true,
-              onChanged: (v) => setState(() => _query = v),
-              style: const TextStyle(color: Colors.white, fontSize: 13.5),
-              decoration: InputDecoration(
-                hintText: 'Patient Name',
-                hintStyle: const TextStyle(color: AppColors.slate500),
-                prefixIcon: const Icon(Icons.search, color: AppColors.slate500, size: 18),
-                filled: true,
-                fillColor: const Color(0x0DFFFFFF),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: AppColors.info.withValues(alpha: 0.5), width: 1.5),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            names.when(
-              loading: () => const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(child: CircularProgressIndicator(color: AppColors.emerald400)),
-              ),
-              error: (_, __) => const SizedBox.shrink(),
-              data: (list) {
-                final filtered = _query.isEmpty
-                    ? list
-                    : list.where((n) => n.toLowerCase().contains(_query.toLowerCase())).toList();
-                if (filtered.isEmpty) {
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: Center(
-                      child: Text(
-                        _query.isEmpty
-                            ? 'No saved patients yet'
-                            : 'No matching patients',
-                        style: const TextStyle(color: AppColors.slate500, fontSize: 12.5),
-                      ),
-                    ),
-                  );
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.only(left: 4, top: 4, bottom: 4),
-                      child: Text(
-                        'RECENT PATIENTS',
-                        style: TextStyle(
-                          color: AppColors.slate500,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1,
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      height: 200,
-                      child: ListView.separated(
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 4),
-                        itemBuilder: (_, i) {
-                          final n = filtered[i];
-                          return Material(
-                            color: Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () {
-                                widget.onPicked(n);
-                                Navigator.pop(context);
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 26,
-                                      height: 26,
-                                      decoration: BoxDecoration(
-                                        color: AppColors.info.withValues(alpha: 0.2),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: Center(
-                                        child: Text(
-                                          n.substring(0, 1).toUpperCase(),
-                                          style: TextStyle(
-                                            color: AppColors.info,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w900,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Text(n, style: const TextStyle(color: Colors.white, fontSize: 13.5)),
-                                  ],
-                                ),
-                              ),
-                            ),
+              // Template
+              _FormRow(
+                label: 'Template',
+                child: _SelectShell(
+                  child: DropdownButton<String>(
+                    value: selectedId,
+                    isExpanded: true,
+                    underline: const SizedBox(),
+                    dropdownColor: AppColors.slate800,
+                    icon: const Icon(Icons.keyboard_arrow_down,
+                        size: 16, color: AppColors.slate500),
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    items: [
+                      for (final t in myTemplates)
+                        DropdownMenuItem(
+                            value: t.id, child: Text(t.name.toUpperCase())),
+                    ],
+                    onChanged: (id) {
+                      if (id == null) return;
+                      final tpl =
+                          myTemplates.where((t) => t.id == id).firstOrNull;
+                      ref.read(recordingControllerProvider.notifier).setTemplate(
+                            id,
+                            sectionSettings: tpl?.sectionSettings ??
+                                buildDefaultSectionSettings(tpl?.sections),
+                            templateSections: tpl?.sections,
                           );
-                        },
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-            const Divider(color: Color(0x14FFFFFF), height: 14),
-            Material(
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () {
-                  // If user typed a name and there's no exact match, use it
-                  // directly (matches web behaviour at line 495-501).
-                  if (_query.trim().isNotEmpty) {
-                    widget.onPicked(_query.trim());
-                    Navigator.pop(context);
-                  } else {
-                    widget.onNewPatient();
-                  }
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                      ref.read(templatesControllerProvider.notifier).select(id);
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Session type
+              _FormRow(
+                label: 'Session type',
+                child: _SelectShell(
+                  child: DropdownButton<String>(
+                    value: _sessionType,
+                    isExpanded: true,
+                    underline: const SizedBox(),
+                    dropdownColor: AppColors.slate800,
+                    icon: const Icon(Icons.keyboard_arrow_down,
+                        size: 16, color: AppColors.slate500),
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    items: const [
+                      DropdownMenuItem(
+                          value: 'in-person', child: Text('In person')),
+                      DropdownMenuItem(value: 'virtual', child: Text('Virtual')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _sessionType = v);
+                    },
+                  ),
+                ),
+              ),
+
+              // Headphones toggle — only when Virtual (visual parity with web)
+              if (_sessionType == 'virtual') ...[
+                const SizedBox(height: 16),
+                Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: const Color(0x99334155)),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
                   child: Row(
                     children: [
-                      const Icon(Icons.add, color: Color(0xFFA78BFA), size: 16),
-                      const SizedBox(width: 8),
-                      Text(
-                        _query.trim().isNotEmpty ? 'Use "${_query.trim()}"' : 'New Patient',
-                        style: const TextStyle(
-                          color: Color(0xFFA78BFA),
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
+                      Expanded(
+                        child: _HeadphoneSegment(
+                          label: 'Not using Headphones',
+                          selected: !_usingHeadphones,
+                          onTap: () => setState(() => _usingHeadphones = false),
+                        ),
+                      ),
+                      Container(
+                          width: 1, height: 40, color: const Color(0x99334155)),
+                      Expanded(
+                        child: _HeadphoneSegment(
+                          label: 'Using Headphones',
+                          selected: _usingHeadphones,
+                          onTap: () => setState(() => _usingHeadphones = true),
                         ),
                       ),
                     ],
                   ),
                 ),
+              ],
+              const SizedBox(height: 28),
+
+              // Capture Conversation split button
+              Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: _indigo500.withValues(alpha: 0.25),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Ink(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                                colors: [_indigo500, _indigo600]),
+                          ),
+                          child: InkWell(
+                            onTap: _startRecording,
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 14),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.mic, color: Colors.white, size: 18),
+                                  SizedBox(width: 10),
+                                  Text('Capture Conversation',
+                                      style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    MenuAnchor(
+                      controller: _captureMenu,
+                      style: MenuStyle(
+                        backgroundColor: WidgetStatePropertyAll(
+                            AppColors.slate800.withValues(alpha: 0.97)),
+                        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: const BorderSide(color: Color(0x1FFFFFFF)),
+                        )),
+                      ),
+                      menuChildren: [
+                        _CaptureMenuItem(
+                          icon: Icons.chat_bubble_outline,
+                          label: 'Dictate Session Summary',
+                          onTap: () => context.push('/dictation'),
+                        ),
+                        _CaptureMenuItem(
+                          icon: Icons.text_fields,
+                          label: 'Text to Note',
+                          onTap: () => context.push('/text-to-note'),
+                        ),
+                        _CaptureMenuItem(
+                          icon: Icons.upload_outlined,
+                          label: 'Upload Recording',
+                          onTap: () => context.push('/upload'),
+                        ),
+                      ],
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Ink(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                                colors: [_indigo600, Color(0xFF4338CA)]),
+                            border: Border(
+                              left: BorderSide(color: Color(0x4D818CF8)),
+                            ),
+                          ),
+                          child: InkWell(
+                            onTap: () => _captureMenu.isOpen
+                                ? _captureMenu.close()
+                                : _captureMenu.open(),
+                            child: const SizedBox(
+                              width: 46,
+                              height: 48,
+                              child: Icon(Icons.keyboard_arrow_down,
+                                  color: Colors.white, size: 18),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+
+              if (state.phase == RecordingPhase.error && state.error != null) ...[
+                const SizedBox(height: 14),
+                Text(
+                  state.error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: AppColors.danger, fontSize: 12.5, height: 1.4),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bottom tab bar button ────────────────────────────────────────────────────
+class _TabBarButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final int badge;
+  final VoidCallback onTap;
+
+  const _TabBarButton({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.badge = 0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? _indigo400 : AppColors.slate400;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 17, color: color),
+            const SizedBox(width: 8),
+            Text(label,
+                style: TextStyle(
+                    color: color, fontSize: 14, fontWeight: FontWeight.w600)),
+            if (badge > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                constraints: const BoxConstraints(minWidth: 19),
+                height: 19,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: _indigo500,
+                  borderRadius: BorderRadius.circular(50),
+                ),
+                child: Center(
+                  child: Text('$badge',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Notes panel (All/Unread + search + date-grouped list) ───────────────────
+class _NotesPanel extends ConsumerWidget {
+  final NotesListState notesState;
+  final String tab;
+  final TextEditingController searchCtrl;
+  final ValueChanged<String> onTabChanged;
+  final VoidCallback onChanged;
+
+  const _NotesPanel({
+    required this.notesState,
+    required this.tab,
+    required this.searchCtrl,
+    required this.onTabChanged,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final q = searchCtrl.text.trim().toLowerCase();
+    var notes = notesState.notes;
+    if (tab == 'unread') notes = notes.where((n) => !n.isRead).toList();
+    if (q.isNotEmpty) {
+      notes = notes.where((n) {
+        final patient = (n.patientName ?? '').toLowerCase();
+        final title = _noteTitle(n).toLowerCase();
+        return patient.contains(q) || title.contains(q);
+      }).toList();
+    }
+
+    // Group by created date label — mirrors web groupNotesByDate.
+    final groups = <String, List<ClinicalNote>>{};
+    for (final n in notes) {
+      final label = DateFormat('MMM d, yyyy').format(n.createdAt.toLocal());
+      groups.putIfAbsent(label, () => []).add(n);
+    }
+
+    return Column(
+      children: [
+        // All / Unread tabs
+        Container(
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: Color(0x99334155))),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: _PanelTab(
+                  label: 'All',
+                  active: tab == 'all',
+                  onTap: () => onTabChanged('all'),
+                ),
+              ),
+              Expanded(
+                child: _PanelTab(
+                  label: 'Unread',
+                  active: tab == 'unread',
+                  onTap: () => onTabChanged('unread'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Search
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+          child: TextField(
+            controller: searchCtrl,
+            onChanged: (_) => onChanged(),
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+            decoration: InputDecoration(
+              hintText: 'Search by title or patient',
+              hintStyle:
+                  const TextStyle(color: AppColors.slate500, fontSize: 14),
+              prefixIcon:
+                  const Icon(Icons.search, size: 16, color: AppColors.slate500),
+              isDense: true,
+              filled: true,
+              fillColor: const Color(0x0AFFFFFF),
+              contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0x99334155)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide:
+                    BorderSide(color: _indigo500.withValues(alpha: 0.4)),
+              ),
+            ),
+          ),
+        ),
+        // List
+        Expanded(
+          child: notesState.loading && notes.isEmpty
+              ? const Center(
+                  child: CircularProgressIndicator(color: _indigo400))
+              : notes.isEmpty
+                  ? const Center(
+                      child: Text('No notes found',
+                          style: TextStyle(
+                              color: AppColors.slate500, fontSize: 14)),
+                    )
+                  : RefreshIndicator(
+                      color: _indigo400,
+                      backgroundColor: AppColors.slate800,
+                      onRefresh: () => ref
+                          .read(notesListControllerProvider.notifier)
+                          .refresh(),
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          for (final entry in groups.entries) ...[
+                            Container(
+                              width: double.infinity,
+                              color: const Color(0x05FFFFFF),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 8),
+                              child: Text(entry.key,
+                                  style: const TextStyle(
+                                      color: AppColors.slate500,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600)),
+                            ),
+                            for (final note in entry.value)
+                              _NotePanelItem(note: note),
+                          ],
+                        ],
+                      ),
+                    ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PanelTab extends StatelessWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  const _PanelTab(
+      {required this.label, required this.active, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: active ? _indigo400 : Colors.transparent,
+              width: 2,
+            ),
+          ),
+        ),
+        child: Center(
+          child: Text(label,
+              style: TextStyle(
+                  color: active ? _indigo400 : AppColors.slate400,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600)),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotePanelItem extends StatelessWidget {
+  final ClinicalNote note;
+  const _NotePanelItem({required this.note});
+
+  @override
+  Widget build(BuildContext context) {
+    final created = note.createdAt.toLocal();
+    final dateStr =
+        '${DateFormat('MMM d, yyyy').format(created)}, ${DateFormat('h:mm a').format(created)}';
+    return InkWell(
+      onTap: () => context.push('/notes/${note.id}'),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: note.isRead
+              ? Colors.transparent
+              : _indigo500.withValues(alpha: 0.03),
+          border:
+              const Border(bottom: BorderSide(color: Color(0x991E293B))),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!note.isRead)
+              Container(
+                width: 8,
+                height: 8,
+                margin: const EdgeInsets.only(top: 5, right: 8),
+                decoration: const BoxDecoration(
+                  color: _indigo400,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    note.patientName ?? 'Unknown Patient',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: note.isRead ? AppColors.slate300 : Colors.white,
+                      fontSize: 14,
+                      fontWeight:
+                          note.isRead ? FontWeight.w700 : FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _noteTitle(note),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: note.isRead
+                          ? AppColors.slate400
+                          : AppColors.slate300,
+                      fontSize: 12,
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(dateStr,
+                      style: const TextStyle(
+                          color: AppColors.slate500, fontSize: 11)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Form row / select shells ────────────────────────────────────────────────
+class _FormRow extends StatelessWidget {
+  final String label;
+  final Widget child;
+  const _FormRow({required this.label, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 100,
+          child: Text(label,
+              style: const TextStyle(
+                  color: AppColors.slate400,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500)),
+        ),
+        const SizedBox(width: 16),
+        Expanded(child: child),
+      ],
+    );
+  }
+}
+
+class _SelectShell extends StatelessWidget {
+  final Widget child;
+  const _SelectShell({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: const Color(0x0AFFFFFF),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0x99334155)),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _HeadphoneSegment extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _HeadphoneSegment(
+      {required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+        color: selected
+            ? _indigo500.withValues(alpha: 0.15)
+            : const Color(0x05FFFFFF),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.headphones,
+                size: 15, color: selected ? _indigo300 : AppColors.slate400),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: selected ? _indigo300 : AppColors.slate400,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaptureMenuItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _CaptureMenuItem(
+      {required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuItemButton(
+      onPressed: onTap,
+      child: SizedBox(
+        width: 220,
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: AppColors.slate400),
+            const SizedBox(width: 12),
+            Text(label,
+                style: const TextStyle(color: Colors.white, fontSize: 14)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── RECORDING view ──────────────────────────────────────────────────────────
+class _RecordingView extends ConsumerWidget {
+  final RecordingState state;
+  final String sessionType;
+  final bool showShake;
+  final AnimationController shakeAnim;
+  final VoidCallback onStop;
+  final VoidCallback onPause;
+  final VoidCallback onResume;
+  final VoidCallback onDiscard;
+
+  const _RecordingView({
+    required this.state,
+    required this.sessionType,
+    required this.showShake,
+    required this.shakeAnim,
+    required this.onStop,
+    required this.onPause,
+    required this.onResume,
+    required this.onDiscard,
+  });
+
+  String _formatTime(Duration d) {
+    final m = d.inMinutes.toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final paused = state.phase == RecordingPhase.paused;
+    final templatesState = ref.watch(templatesControllerProvider);
+    final tplName = templatesState.allTemplates
+            .where((t) => t.id == state.selectedTemplateId)
+            .firstOrNull
+            ?.name ??
+        state.selectedTemplateId;
+
+    final remaining = state.remainingMin.inSeconds;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 512),
+          child: Column(
+            children: [
+              // Patient & session info
+              const Text('Recording session for',
+                  style: TextStyle(color: AppColors.slate400, fontSize: 14)),
+              const SizedBox(height: 2),
+              Text(state.patientName,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(
+                '${sessionType == 'in-person' ? 'In person' : 'Virtual'} • $tplName',
+                style:
+                    const TextStyle(color: AppColors.slate500, fontSize: 12),
+              ),
+              const SizedBox(height: 28),
+
+              // Listening header + level bars
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(paused ? 'Paused' : 'Listening',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 30,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.5)),
+                  _LevelBars(level: state.audioLevel, active: !paused),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  paused
+                      ? 'Recording is paused — resume when you are ready.'
+                      : sessionType == 'virtual'
+                          ? 'Keep the call audible to this device — listening to your microphone.'
+                          : 'Try to keep the device close to the conversation.',
+                  style:
+                      const TextStyle(color: AppColors.slate400, fontSize: 14),
+                ),
+              ),
+              // Live transcript preview
+              if (state.liveTranscript.isNotEmpty ||
+                  state.liveInterim.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 150),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0x0AFFFFFF),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0x14FFFFFF)),
+                  ),
+                  child: SingleChildScrollView(
+                    reverse: true,
+                    child: Text.rich(
+                      TextSpan(children: [
+                        if (state.liveTranscript.isNotEmpty)
+                          TextSpan(
+                            text: state.liveTranscript,
+                            style: const TextStyle(
+                                color: AppColors.slate300,
+                                fontSize: 12.5,
+                                height: 1.5),
+                          ),
+                        if (state.liveInterim.isNotEmpty)
+                          TextSpan(
+                            text:
+                                '${state.liveTranscript.isNotEmpty ? ' ' : ''}${state.liveInterim}',
+                            style: const TextStyle(
+                                color: AppColors.slate500,
+                                fontSize: 12.5,
+                                height: 1.5),
+                          ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ],
+              if (state.processingMessage.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(state.processingMessage,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: AppColors.slate400, fontSize: 11.5)),
+              ],
+              const SizedBox(height: 28),
+
+              // Controls: END pill + pause/resume + discard
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  AnimatedBuilder(
+                    animation: shakeAnim,
+                    builder: (context, child) {
+                      final t = shakeAnim.value;
+                      final dx = showShake
+                          ? (t < 1 ? (6 * (1 - t) * ((t * 4).floor().isEven ? -1 : 1)) : 0.0)
+                          : 0.0;
+                      return Transform.translate(
+                          offset: Offset(dx.toDouble(), 0), child: child);
+                    },
+                    child: Material(
+                      color: state.meetsMinDuration
+                          ? _indigo600
+                          : _indigo600.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: onStop,
+                        child: Container(
+                          height: 56,
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 28),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.mic,
+                                  color: Colors.white, size: 20),
+                              const SizedBox(width: 10),
+                              const Text('END',
+                                  style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w700)),
+                              const SizedBox(width: 10),
+                              Text('(${_formatTime(state.elapsed)})',
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures()
+                                      ])),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _SquareControl(
+                    color: paused ? AppColors.emerald600 : _indigo600,
+                    icon: paused ? Icons.play_arrow : Icons.pause,
+                    onTap: paused ? onResume : onPause,
+                  ),
+                  const SizedBox(width: 12),
+                  _SquareControl(
+                    color: _indigo600,
+                    icon: Icons.delete_outline,
+                    onTap: onDiscard,
+                  ),
+                ],
+              ),
+
+              // Minimum-duration hint
+              if (!state.meetsMinDuration) ...[
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.schedule,
+                        size: 12, color: AppColors.warning),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Minimum ${kRecordingMinDuration.inSeconds}s — ${remaining}s remaining',
+                      style: const TextStyle(
+                          color: AppColors.warning,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: 160,
+                  height: 4,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(50),
+                    child: LinearProgressIndicator(
+                      value: state.minProgress,
+                      backgroundColor: const Color(0x1AFFFFFF),
+                      color: AppColors.warning,
+                    ),
+                  ),
+                ),
+              ],
+              // 2-hour cap warning
+              if (state.warnApproachingLimit) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  '⏰ Recording will auto-stop in 5 minutes (2-hour max)',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: AppColors.warning,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SquareControl extends StatelessWidget {
+  final Color color;
+  final IconData icon;
+  final VoidCallback onTap;
+  const _SquareControl(
+      {required this.color, required this.icon, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: color,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: SizedBox(
+          width: 56,
+          height: 56,
+          child: Icon(icon, color: Colors.white, size: 20),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Live level bars (10 bars driven by mic RMS) ─────────────────────────────
+class _LevelBars extends StatelessWidget {
+  final double level;
+  final bool active;
+  const _LevelBars({required this.level, required this.active});
+
+  // Per-bar weights give the meter a natural frequency-spectrum shape.
+  static const _weights = [0.55, 0.8, 1.0, 0.9, 1.1, 0.75, 0.95, 0.7, 0.85, 0.6];
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 32,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < _weights.length; i++) ...[
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: 6,
+              height: active
+                  ? (32 * (0.18 + (level * _weights[i] * 1.5)).clamp(0.18, 1.0))
+                  : 32 * 0.18,
+              decoration: BoxDecoration(
+                color: active ? Colors.white : AppColors.slate600,
+                borderRadius: BorderRadius.circular(50),
+              ),
+            ),
+            if (i < _weights.length - 1) const SizedBox(width: 3),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ── PROCESSING view ─────────────────────────────────────────────────────────
+class _ProcessingView extends StatelessWidget {
+  final RecordingState state;
+  const _ProcessingView({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(48),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const SizedBox(
+              width: 56,
+              height: 56,
+              child: CircularProgressIndicator(
+                  strokeWidth: 4, color: _indigo500),
+            ),
+            const SizedBox(height: 20),
+            const Text('Processing your recording...',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Text(
+              state.processingMessage.isNotEmpty
+                  ? state.processingMessage
+                  : 'Generating clinical notes with AI — typically 15-30 seconds',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: AppColors.slate400, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── New Patient modal ───────────────────────────────────────────────────────
+class _NewPatientDialog extends StatefulWidget {
+  const _NewPatientDialog();
+
+  @override
+  State<_NewPatientDialog> createState() => _NewPatientDialogState();
+}
+
+class _NewPatientDialogState extends State<_NewPatientDialog> {
+  final _nameCtrl = TextEditingController();
+  String _pronoun = '-';
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _create() {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) return;
+    Navigator.pop(context, (name, _pronoun));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: AppColors.slate900,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0x1FFFFFFF)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('New Patient',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 19,
+                              fontWeight: FontWeight.w900)),
+                      SizedBox(height: 4),
+                      Text("Please add the patient's name and pronoun",
+                          style: TextStyle(
+                              color: AppColors.slate400, fontSize: 13)),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close,
+                      size: 18, color: AppColors.slate500),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                // Pronoun dropdown
+                Container(
+                  width: 120,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0x0DFFFFFF),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0x1FFFFFFF)),
+                  ),
+                  child: DropdownButton<String>(
+                    value: _pronoun,
+                    isExpanded: true,
+                    underline: const SizedBox(),
+                    dropdownColor: AppColors.slate800,
+                    icon: const Icon(Icons.keyboard_arrow_down,
+                        size: 14, color: AppColors.slate400),
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    items: [
+                      for (final p in ['-', ..._kPronouns])
+                        DropdownMenuItem(value: p, child: Text(p)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _pronoun = v);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                // Name input
+                Expanded(
+                  child: TextField(
+                    controller: _nameCtrl,
+                    autofocus: true,
+                    onSubmitted: (_) => _create(),
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'Patient Name',
+                      hintStyle: const TextStyle(
+                          color: AppColors.slate500, fontSize: 14),
+                      filled: true,
+                      fillColor: const Color(0x0DFFFFFF),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 13),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide:
+                            const BorderSide(color: Color(0x1FFFFFFF)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(
+                            color: _indigo500.withValues(alpha: 0.5)),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel',
+                      style: TextStyle(
+                          color: AppColors.slate300,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 8),
+                Material(
+                  color: Colors.transparent,
+                  child: Ink(
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                          colors: [_indigo500, _indigo600]),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _create,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                            horizontal: 24, vertical: 10),
+                        child: Text('Create',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

@@ -8,7 +8,10 @@ import 'package:speech_to_text/speech_to_text.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/audio_api.dart';
 import '../../core/api/notes_api.dart';
+import '../../core/data/section_defaults.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
+import '../templates/templates_controller.dart';
 
 class DictationScreen extends ConsumerStatefulWidget {
   const DictationScreen({super.key});
@@ -80,7 +83,22 @@ class _DictationScreenState extends ConsumerState<DictationScreen> {
     try {
       final audioApi = ref.read(audioApiProvider);
       final notesApi = ref.read(notesApiProvider);
-      final noteResult = await audioApi.generateNote(transcription: text, template: _template, patientName: _patientCtrl.text.trim().isEmpty ? null : _patientCtrl.text.trim());
+      // Resolve the template so its formatting preferences reach the AI —
+      // synthesized defaults for built-ins (mirrors web DictationPage).
+      final resolvedTpl = ref
+          .read(templatesControllerProvider)
+          .allTemplates
+          .where((t) => t.id == _template)
+          .firstOrNull;
+      final effectiveSettings = resolvedTpl?.sectionSettings ??
+          buildDefaultSectionSettings(resolvedTpl?.sections);
+      final noteResult = await audioApi.generateNote(
+        transcription: text,
+        template: _template,
+        patientName: _patientCtrl.text.trim().isEmpty ? null : _patientCtrl.text.trim(),
+        sectionSettings: effectiveSettings.isEmpty ? null : effectiveSettings.map((s) => s.toJson()).toList(),
+        templateSections: resolvedTpl?.sections,
+      );
       final created = await notesApi.create(patientName: _patientCtrl.text.trim().isEmpty ? 'Unknown Patient' : _patientCtrl.text.trim(), dateOfService: DateTime.now().toIso8601String().split('T')[0], template: _template, content: noteResult.content, transcription: text);
       if (!mounted) return;
       context.push('/notes/${created.id}');
@@ -96,15 +114,10 @@ class _DictationScreenState extends ConsumerState<DictationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 32), children: [
         // ── Header ──
         Row(children: [
-          GestureDetector(onTap: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-            child: Container(width: 36, height: 36, decoration: BoxDecoration(color: const Color(0x0DFFFFFF), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x1AFFFFFF))),
-              child: const Icon(Icons.arrow_back, color: Colors.white, size: 18))),
-          const SizedBox(width: 14),
           const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Voice Dictation', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900)),
             Text('Dictate your clinical notes directly. Speak naturally and we\'ll transcribe in real-time.', style: TextStyle(color: AppColors.slate400, fontSize: 12)),

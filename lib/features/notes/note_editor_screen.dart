@@ -14,6 +14,7 @@ import '../../core/api/notes_api.dart';
 import '../../core/data/default_templates.dart';
 import '../../core/models/note.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import '../patients/patients_controller.dart';
 import '../templates/templates_controller.dart';
 import 'notes_controller.dart';
@@ -54,6 +55,11 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
   void _hydrate(ClinicalNote note) {
     final firstLoad = _note == null;
     _note = note;
+    // Mirrors web NoteEditorPage: opening an unread note marks it read.
+    if (firstLoad && !note.isRead) {
+      ref.read(notesListControllerProvider.notifier).markRead(note.id);
+      _note = note.copyWith(isRead: true);
+    }
     if (firstLoad || !_hasChanges) {
       _content = note.content;
       for (final entry in _content.toJson().entries) {
@@ -194,7 +200,10 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
           pw.SizedBox(height: 8),
           for (final section in sections) ...[
             pw.Header(level: 1, child: pw.Text(section.toUpperCase(), style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold))),
-            pw.Text(_content.getField(sectionKeyFor(section)).isEmpty ? '(empty)' : _content.getField(sectionKeyFor(section)),
+            pw.Text(
+                _content.getField(resolveSectionKey(note.templateId, section, _content)).isEmpty
+                    ? '(empty)'
+                    : _content.getField(resolveSectionKey(note.templateId, section, _content)),
                 style: const pw.TextStyle(fontSize: 11, lineSpacing: 4)),
             pw.SizedBox(height: 10),
           ],
@@ -253,6 +262,14 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
       final custom = templates.customTemplates.where((t) => t.id == id).firstOrNull;
       if (custom != null && custom.sections.isNotEmpty) return custom.sections;
     }
+
+    // LAST RESORT — derive sections from the note's own stored content, so a
+    // custom-template note never renders as an empty SOAP scaffold when its
+    // template isn't resolvable (server prefs still syncing, template deleted,
+    // fresh install). Mirrors the web NoteEditorPage fallback.
+    final derived = deriveSectionsFromContent(_content);
+    if (derived.isNotEmpty) return derived;
+
     return const ['Subjective', 'Objective', 'Assessment', 'Plan', 'Patient Instructions'];
   }
 
@@ -286,6 +303,10 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Rebuild when the templates bootstrap (server prefs sync) completes, so
+    // a custom-template note opened during startup upgrades from the
+    // content-derived section layout to the template's own section list.
+    ref.watch(templatesControllerProvider);
     final async = ref.watch(noteProvider(widget.noteId));
 
     return async.when(
@@ -304,8 +325,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
     final sections = _resolveSections();
     final topic = _deriveTopic();
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -389,14 +409,20 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           for (final section in sections)
-                            _SectionField(
-                              label: section,
-                              fieldKey: sectionKeyFor(section),
-                              controller: _ctrlFor(sectionKeyFor(section)),
-                              isLocked: isLocked || note.isProcessing,
-                              onChanged: (v) =>
-                                  _onFieldChange(sectionKeyFor(section), v),
-                            ),
+                            Builder(builder: (_) {
+                              // Resolve once per section: dedicated templates
+                              // prefer fixed S/O/A/P keys, everything else the
+                              // title-derived dynamic key (mirrors web).
+                              final key = resolveSectionKey(
+                                  note.templateId, section, _content);
+                              return _SectionField(
+                                label: section,
+                                fieldKey: key,
+                                controller: _ctrlFor(key),
+                                isLocked: isLocked || note.isProcessing,
+                                onChanged: (v) => _onFieldChange(key, v),
+                              );
+                            }),
                           if (_content.legacyText.isNotEmpty) ...[
                             const SizedBox(height: 8),
                             Container(
@@ -967,9 +993,8 @@ class _LoadingShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
-      body: const SafeArea(
+    return const AppShell(
+      body: SafeArea(
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -994,8 +1019,7 @@ class _ErrorShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: Center(
           child: Padding(

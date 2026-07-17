@@ -151,6 +151,16 @@ class NotesApi {
     }
   }
 
+  /// PATCH /notes/:id/read — mark a note as read (fire-and-forget from the
+  /// editor; mirrors the web's notesApi.markAsRead).
+  Future<void> markRead(String id) async {
+    try {
+      await _dio.patch('/notes/$id/read');
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
   Future<ClinicalNote> sign(String id) async {
     try {
       final res = await _dio.post('/notes/$id/sign');

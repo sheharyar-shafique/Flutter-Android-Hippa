@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/data/section_defaults.dart';
 import '../../core/models/template.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import 'templates_controller.dart';
 
 // ── Section data model ──────────────────────────────────────────
@@ -27,31 +29,16 @@ class _EditorSection {
   });
 }
 
-// Default content hints
-const _defaultContent = <String, String>{
-  'Subjective': "The patient's reported symptoms and medical history.",
-  'Objective':
-      'Any observable and measurable findings about the patient from the conversation.\n\nInclude the following subsections if relevant:\nVital Signs\nPhysical Exam Results\nDiagnostic Test Results and Labs',
-  'Assessment':
-      'Combine subjective and objective data to list detailed diagnoses.\nFor each diagnosis - begin with the diagnosis title, followed by its assessment.',
-  'Plan': 'For each diagnosis listed in the assessment, provide a detailed plan.',
-  'Chief Complaint': 'The primary reason the patient is seeking care today.',
-  'HPI': "A detailed narrative of the patient's present illness.",
-  'Review of Systems': 'Systematic review of body systems relevant to the chief complaint.',
-  'Physical Exam': 'Documented findings from the physical examination.',
-  'Medical Decision Making': 'Clinical reasoning supporting the diagnosis and treatment plan.',
-  'Follow-Up': 'Instructions for follow-up care and next steps.',
-  'Patient Instructions':
-      'Compose a detailed and well-structured formal email from the doctor to the patient, summarizing the consultation and providing comprehensive care and treatment instructions.',
-};
-
-const _paragraphSections = {'Subjective', 'Chief Complaint', 'HPI', 'Medical Decision Making'};
-
-_EditorSection _makeSection(String title) => _EditorSection(
-      title: title,
-      styling: _paragraphSections.contains(title) ? 'paragraph' : 'bullet',
-      content: _defaultContent[title] ?? '',
-    );
+// Defaults come from the shared section defaults (single source of truth
+// with the capture/dictation/upload flows — mirrors web sectionDefaults.ts).
+_EditorSection _makeSection(String title) {
+  final d = defaultSectionSetting(title);
+  return _EditorSection(
+    title: title,
+    styling: d.styling,
+    content: d.content,
+  );
+}
 
 // ── Violet accent colour ────────────────────────────────────────
 const _violet = Color(0xFF8B5CF6);
@@ -140,7 +127,15 @@ class _TemplateEditorScreenState extends ConsumerState<TemplateEditorScreen> {
 
   void _deleteSection(int i) => setState(() => _sections.removeAt(i));
 
+  // Templates support up to 12 sections — beyond that, per-section prompt
+  // instructions dilute and note quality degrades (same cap the web enforces).
+  static const int _kMaxSections = 12;
+
   void _addSection() {
+    if (_sections.length >= _kMaxSections) {
+      _toast('Templates support up to $_kMaxSections sections.', AppColors.danger);
+      return;
+    }
     setState(() => _sections.add(_makeSection('New Section')));
     Future.delayed(const Duration(milliseconds: 100), () {
       _scrollCtrl.animateTo(
@@ -201,8 +196,7 @@ class _TemplateEditorScreenState extends ConsumerState<TemplateEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: Column(
           children: [
@@ -285,12 +279,18 @@ class _TemplateEditorScreenState extends ConsumerState<TemplateEditorScreen> {
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(color: const Color(0x26FFFFFF), width: 2, strokeAlign: BorderSide.strokeAlignCenter),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.add, color: AppColors.slate400, size: 16),
-                            SizedBox(width: 6),
-                            Text('Add Section', style: TextStyle(color: AppColors.slate400, fontSize: 13, fontWeight: FontWeight.w700)),
+                            Icon(Icons.add,
+                                color: _sections.length >= _kMaxSections ? AppColors.slate600 : AppColors.slate400,
+                                size: 16),
+                            const SizedBox(width: 6),
+                            Text('Add Section (${_sections.length}/$_kMaxSections)',
+                                style: TextStyle(
+                                    color: _sections.length >= _kMaxSections ? AppColors.slate600 : AppColors.slate400,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700)),
                           ],
                         ),
                       ),

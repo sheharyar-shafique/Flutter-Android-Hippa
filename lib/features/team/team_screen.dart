@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/api/team_api.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 
 const _kPurple = Color(0xFFA855F7);
 const _kPurpleGrad = LinearGradient(colors: [Color(0xFFA855F7), Color(0xFF7C3AED)]);
@@ -16,8 +17,7 @@ class TeamScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final teamAsync = ref.watch(_teamProvider);
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(child: teamAsync.when(
         loading: () => const Center(child: CircularProgressIndicator(color: _kPurple)),
         error: (e, _) => Center(child: Text('$e', style: const TextStyle(color: Colors.white))),

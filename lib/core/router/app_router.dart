@@ -27,6 +27,7 @@ import '../../features/splash/splash_screen.dart';
 import '../../features/subscription/plans_screen.dart';
 import '../../features/subscription/subscription_locked_screen.dart';
 import '../../features/team/team_screen.dart';
+import '../../features/text_to_note/text_to_note_screen.dart';
 import '../../features/templates/template_editor_screen.dart';
 import '../../features/templates/templates_screen.dart';
 import '../../features/upload/upload_screen.dart';
@@ -114,6 +115,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/dashboard', builder: (_, __) => const DashboardScreen()),
       GoRoute(path: '/capture', builder: (_, __) => const CaptureScreen()),
       GoRoute(path: '/dictation', builder: (_, __) => const DictationScreen()),
+      GoRoute(path: '/text-to-note', builder: (_, __) => const TextToNoteScreen()),
       GoRoute(path: '/upload', builder: (_, __) => const UploadScreen()),
       GoRoute(path: '/notes', builder: (_, __) => const NotesListScreen()),
       GoRoute(

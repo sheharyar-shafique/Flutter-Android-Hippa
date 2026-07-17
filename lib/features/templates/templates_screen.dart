@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/data/default_templates.dart';
 import '../../core/models/template.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import 'templates_controller.dart';
 
 const _kAllSpecialties = 'All';
@@ -109,16 +110,7 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
     final state = ref.watch(templatesControllerProvider);
     final filtered = _filtered(state);
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
-      appBar: AppBar(
-        title: Text(widget.pickerMode ? 'Pick a template' : 'Templates'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => widget.pickerMode ? Navigator.pop(context) : (context.canPop() ? context.pop() : context.go('/dashboard')),
-        ),
-      ),
-      body: SafeArea(
+    final body = SafeArea(
         child: state.initialising
             ? const Center(child: CircularProgressIndicator(color: AppColors.emerald400))
             : CustomScrollView(
@@ -195,8 +187,25 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
                     ),
                 ],
               ),
-      ),
-    );
+      );
+
+    // Picker mode is pushed as a modal chooser (from the Capture screen), so
+    // it keeps a plain Scaffold with a dismiss AppBar instead of the nav shell.
+    if (widget.pickerMode) {
+      return Scaffold(
+        backgroundColor: AppColors.bgPrimary,
+        appBar: AppBar(
+          title: const Text('Pick a template'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ),
+        body: body,
+      );
+    }
+
+    return AppShell(body: body);
   }
 }
 

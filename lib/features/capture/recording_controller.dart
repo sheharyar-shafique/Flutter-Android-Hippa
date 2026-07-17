@@ -1,17 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:record/record.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/api/audio_api.dart';
 import '../../core/api/notes_api.dart';
+import '../../core/data/default_templates.dart';
+import '../../core/data/section_defaults.dart';
 import '../../core/models/note.dart';
 import '../../core/models/template.dart';
+import 'deepgram_recorder.dart';
 
 /// Mirrors the web's MIN/MAX/WARNING constants in CapturePage.tsx (lines 26-34)
 /// — DO NOT diverge. UI logic depends on these matching across platforms.
@@ -30,6 +29,15 @@ class RecordingState {
   final String? error;
   final bool warnApproachingLimit;
 
+  /// Live transcription (Deepgram streaming — mirrors web's liveTranscript /
+  /// liveInterim). `liveTranscript` holds committed text; `liveInterim` the
+  /// rapidly-updating partial phrase.
+  final String liveTranscript;
+  final String liveInterim;
+
+  /// Live microphone level (0..1) — drives the "Listening" bars.
+  final double audioLevel;
+
   /// Patient name attached to this session (web's `patientName`). Required
   /// before the user can start recording — the web throws a toast if empty
   /// (CapturePage.tsx:208).
@@ -45,6 +53,10 @@ class RecordingState {
   /// Per-section formatting preferences resolved from the selected template.
   final List<SectionSetting>? sectionSettings;
 
+  /// Section titles of the selected template — sent as `templateSections` to
+  /// /audio/generate-note as a prompt fallback (mirrors web).
+  final List<String>? templateSections;
+
   /// Status message shown during multi-step processing.
   final String processingMessage;
 
@@ -56,10 +68,14 @@ class RecordingState {
     this.createdNote,
     this.error,
     this.warnApproachingLimit = false,
+    this.liveTranscript = '',
+    this.liveInterim = '',
+    this.audioLevel = 0,
     this.patientName = '',
     this.patientPronoun = '',
     this.selectedTemplateId = 'soap',
     this.sectionSettings,
+    this.templateSections,
     this.processingMessage = '',
   });
 
@@ -83,10 +99,14 @@ class RecordingState {
     ClinicalNote? createdNote,
     String? error,
     bool? warnApproachingLimit,
+    String? liveTranscript,
+    String? liveInterim,
+    double? audioLevel,
     String? patientName,
     String? patientPronoun,
     String? selectedTemplateId,
     List<SectionSetting>? sectionSettings,
+    List<String>? templateSections,
     String? processingMessage,
     bool clearError = false,
     bool clearNote = false,
@@ -100,10 +120,14 @@ class RecordingState {
       createdNote: clearNote ? null : (createdNote ?? this.createdNote),
       error: clearError ? null : (error ?? this.error),
       warnApproachingLimit: warnApproachingLimit ?? this.warnApproachingLimit,
+      liveTranscript: liveTranscript ?? this.liveTranscript,
+      liveInterim: liveInterim ?? this.liveInterim,
+      audioLevel: audioLevel ?? this.audioLevel,
       patientName: patientName ?? this.patientName,
       patientPronoun: patientPronoun ?? this.patientPronoun,
       selectedTemplateId: selectedTemplateId ?? this.selectedTemplateId,
       sectionSettings: clearSectionSettings ? null : (sectionSettings ?? this.sectionSettings),
+      templateSections: clearSectionSettings ? null : (templateSections ?? this.templateSections),
       processingMessage: processingMessage ?? this.processingMessage,
     );
   }
@@ -124,7 +148,7 @@ class RecordingController extends StateNotifier<RecordingState> {
 
   final AudioApi _api;
   final NotesApi _notes;
-  final AudioRecorder _recorder = AudioRecorder();
+  DeepgramRecorder? _deepgram;
   Timer? _ticker;
   DateTime? _startedAt;
   Duration _accumulated = Duration.zero;
@@ -141,10 +165,11 @@ class RecordingController extends StateNotifier<RecordingState> {
     state = state.copyWith(patientName: '', patientPronoun: '');
   }
 
-  void setTemplate(String id, {List<SectionSetting>? sectionSettings}) {
+  void setTemplate(String id, {List<SectionSetting>? sectionSettings, List<String>? templateSections}) {
     state = state.copyWith(
       selectedTemplateId: id,
       sectionSettings: sectionSettings,
+      templateSections: templateSections,
       clearSectionSettings: sectionSettings == null,
     );
   }
@@ -152,15 +177,6 @@ class RecordingController extends StateNotifier<RecordingState> {
   Future<bool> _ensureMicPermission() async {
     final status = await Permission.microphone.request();
     return status.isGranted;
-  }
-
-  Future<String> _newRecordingPath() async {
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    if (kIsWeb) return 'visit_$stamp.m4a';
-    final dir = await getApplicationDocumentsDirectory();
-    final folder = Directory('${dir.path}/recordings');
-    if (!folder.existsSync()) folder.createSync(recursive: true);
-    return '${folder.path}/visit_$stamp.m4a';
   }
 
   Future<void> start() async {
@@ -179,6 +195,8 @@ class RecordingController extends StateNotifier<RecordingState> {
       clearError: true,
       clearNote: true,
       warnApproachingLimit: false,
+      liveTranscript: '',
+      liveInterim: '',
       processingMessage: '',
     );
     _warned = false;
@@ -192,29 +210,61 @@ class RecordingController extends StateNotifier<RecordingState> {
       return;
     }
 
-    if (!await _recorder.hasPermission()) {
+    // Tear down any previous session (shouldn't normally happen, but be safe).
+    await _deepgram?.dispose();
+
+    // Live Deepgram streaming — mirrors the web's useRecordingStore. Audio is
+    // transcribed in real time; on Stop only note generation remains.
+    final recorder = DeepgramRecorder(
+      fetchToken: _api.deepgramToken,
+      onTranscript: (update) {
+        state = state.copyWith(
+          liveTranscript: update.finalText,
+          liveInterim: update.interimText,
+        );
+      },
+      onStatusChange: (status, detail) {
+        if (status == DeepgramStatus.connecting) {
+          state = state.copyWith(
+            processingMessage: detail ?? 'Connecting to transcription...',
+          );
+        } else if (status == DeepgramStatus.recording) {
+          state = state.copyWith(processingMessage: '');
+        } else if (status == DeepgramStatus.error) {
+          state = state.copyWith(
+            processingMessage: detail ?? 'Transcription error',
+          );
+        }
+      },
+      onError: (err) {
+        // Non-fatal mid-session errors (e.g. reconnect exhausted). Keep the
+        // session alive so Stop can still salvage the captured transcript.
+        state = state.copyWith(processingMessage: err.toString());
+      },
+      onAudioLevel: (level) {
+        if (state.phase == RecordingPhase.recording) {
+          state = state.copyWith(audioLevel: level);
+        }
+      },
+    );
+    _deepgram = recorder;
+
+    try {
+      await recorder.start();
+    } catch (e) {
+      _deepgram = null;
       state = state.copyWith(
         phase: RecordingPhase.error,
-        error: 'Cannot access the microphone.',
+        error: e is ApiException ? e.message : 'Could not start transcription: $e',
       );
       return;
     }
-
-    final path = await _newRecordingPath();
-    await _recorder.start(
-      const RecordConfig(
-        encoder: AudioEncoder.aacLc,
-        bitRate: 128000,
-        sampleRate: 44100,
-      ),
-      path: path,
-    );
 
     _startedAt = DateTime.now();
     state = state.copyWith(
       phase: RecordingPhase.recording,
       elapsed: Duration.zero,
-      recordedFilePath: path,
+      processingMessage: '',
     );
     _startTicker();
   }
@@ -245,7 +295,7 @@ class RecordingController extends StateNotifier<RecordingState> {
 
   Future<void> pause() async {
     if (state.phase != RecordingPhase.recording) return;
-    await _recorder.pause();
+    await _deepgram?.pause();
     if (_startedAt != null) {
       _accumulated += DateTime.now().difference(_startedAt!);
     }
@@ -256,13 +306,13 @@ class RecordingController extends StateNotifier<RecordingState> {
 
   Future<void> resume() async {
     if (state.phase != RecordingPhase.paused) return;
-    await _recorder.resume();
+    await _deepgram?.resume();
     _startedAt = DateTime.now();
     state = state.copyWith(phase: RecordingPhase.recording);
     _startTicker();
   }
 
-  /// Stop & upload. Mirrors handleStopRecording() from the web. Refuses to
+  /// Stop & generate. Mirrors handleStopRecording() from the web. Refuses to
   /// stop if the minimum 20-second floor isn't met (returns false; UI uses
   /// this to trigger the shake animation).
   Future<bool> stop() async {
@@ -274,88 +324,71 @@ class RecordingController extends StateNotifier<RecordingState> {
     }
     _startedAt = null;
 
-    state = state.copyWith(phase: RecordingPhase.finalising, elapsed: _accumulated);
-    final path = await _recorder.stop();
-    if (path == null) {
+    state = state.copyWith(
+      phase: RecordingPhase.finalising,
+      elapsed: _accumulated,
+      processingMessage: 'Finalizing transcription…',
+    );
+
+    final recorder = _deepgram;
+    String transcriptText = '';
+    try {
+      transcriptText = (await recorder?.stop() ?? '').trim();
+    } catch (_) {
+      // Fall through — empty transcript is handled below.
+    } finally {
+      _deepgram = null;
+    }
+
+    if (transcriptText.isEmpty) {
       state = state.copyWith(
         phase: RecordingPhase.error,
-        error: 'Recording could not be saved.',
+        error:
+            'Transcription returned no text — the recording may have been silent or transcription failed to start.',
       );
       return true;
     }
 
-    state = state.copyWith(recordedFilePath: path);
-    await _uploadAndCreateNote();
+    state = state.copyWith(liveTranscript: transcriptText, liveInterim: '');
+    await _generateAndCreateNote(transcriptText);
     return true;
   }
 
-  /// Full 4-step pipeline matching the web:
-  /// 1. Upload audio file
-  /// 2. Transcribe audio
-  /// 3. Generate clinical note with AI
-  /// 4. Create note in the database
-  Future<void> _uploadAndCreateNote() async {
-    final path = state.recordedFilePath;
-    if (path == null) {
-      state = state.copyWith(
-        phase: RecordingPhase.error,
-        error: 'No recording to upload.',
-      );
-      return;
-    }
-
+  /// Note pipeline after live transcription (mirrors the web):
+  /// 1. Generate clinical note with AI from the streamed transcript
+  /// 2. Create note in the database
+  Future<void> _generateAndCreateNote(String transcriptText) async {
     final recordingDuration = state.elapsed.inSeconds;
 
     try {
-      // ── Step 1: Upload audio ──
-      state = state.copyWith(
-        phase: RecordingPhase.uploading,
-        uploadProgress: 0,
-        processingMessage: 'Uploading audio…',
-      );
-
-      final uploadResult = await _api.upload(
-        filePath: path,
-        filename: path.split(Platform.pathSeparator).last,
-        onProgress: (sent, total) {
-          if (total <= 0) return;
-          state = state.copyWith(uploadProgress: sent / total);
-        },
-      );
-
-      // ── Step 2: Transcribe ──
+      // ── Step 1: Generate note content with AI ──
       state = state.copyWith(
         phase: RecordingPhase.finalising,
-        processingMessage: 'Transcribing audio…',
-        uploadProgress: 1,
-      );
-
-      final transcription = await _api.transcribe(uploadResult.id);
-      final transcriptText = transcription.transcription.trim();
-
-      if (transcriptText.isEmpty) {
-        state = state.copyWith(
-          phase: RecordingPhase.error,
-          error: 'No speech detected. Please speak clearly during the visit.',
-        );
-        return;
-      }
-
-      // ── Step 3: Generate note content with AI ──
-      state = state.copyWith(
         processingMessage: 'Generating clinical note with AI…',
       );
+
+      // Resolve section titles: explicit selection → bundled template lookup.
+      // The initial 'soap' default never passes through setTemplate, so fall
+      // back to the bundled library — web always sends settings, so must we.
+      final tplSections = state.templateSections ??
+          kDefaultTemplates
+              .where((t) => t.id == state.selectedTemplateId)
+              .firstOrNull
+              ?.sections;
+      final effectiveSettings = state.sectionSettings ??
+          buildDefaultSectionSettings(tplSections);
 
       final noteResult = await _api.generateNote(
         transcription: transcriptText,
         template: state.selectedTemplateId,
         patientName: state.patientName.isEmpty ? null : state.patientName,
-        sectionSettings: state.sectionSettings
-            ?.map((s) => s.toJson())
-            .toList(),
+        sectionSettings: effectiveSettings.isEmpty
+            ? null
+            : effectiveSettings.map((s) => s.toJson()).toList(),
+        templateSections: tplSections,
       );
 
-      // ── Step 4: Create note in database ──
+      // ── Step 2: Create note in database ──
       state = state.copyWith(
         processingMessage: 'Saving note…',
       );
@@ -382,20 +415,13 @@ class RecordingController extends StateNotifier<RecordingState> {
     }
   }
 
-  /// Cancel and discard the recording without uploading. Used by the
+  /// Cancel and discard the recording without generating a note. Used by the
   /// "Reset" button on the paused state.
   Future<void> reset() async {
     _ticker?.cancel();
-    if (await _recorder.isRecording() || await _recorder.isPaused()) {
-      await _recorder.stop();
-    }
-    final path = state.recordedFilePath;
-    if (path != null) {
-      try {
-        final f = File(path);
-        if (f.existsSync()) f.deleteSync();
-      } catch (_) {}
-    }
+    final recorder = _deepgram;
+    _deepgram = null;
+    await recorder?.dispose();
     _startedAt = null;
     _accumulated = Duration.zero;
     _warned = false;
@@ -403,6 +429,8 @@ class RecordingController extends StateNotifier<RecordingState> {
       patientName: state.patientName,
       patientPronoun: state.patientPronoun,
       selectedTemplateId: state.selectedTemplateId,
+      sectionSettings: state.sectionSettings,
+      templateSections: state.templateSections,
     );
   }
 
@@ -428,7 +456,7 @@ class RecordingController extends StateNotifier<RecordingState> {
   @override
   void dispose() {
     _ticker?.cancel();
-    _recorder.dispose();
+    _deepgram?.dispose();
     super.dispose();
   }
 }

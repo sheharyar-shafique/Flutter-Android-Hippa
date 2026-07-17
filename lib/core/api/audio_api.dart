@@ -51,9 +51,45 @@ class GenerateNoteResult {
   }
 }
 
+/// Response from /audio/deepgram-token — a short-lived Deepgram key the
+/// device uses to open a direct WebSocket for live transcription. The
+/// master key never leaves the server.
+class DeepgramTokenResult {
+  final String token;
+  final DateTime? expiresAt;
+  final Map<String, String> streamingParams;
+
+  DeepgramTokenResult({
+    required this.token,
+    required this.expiresAt,
+    required this.streamingParams,
+  });
+
+  factory DeepgramTokenResult.fromJson(Map<String, dynamic> json) {
+    final rawParams = json['streamingParams'];
+    return DeepgramTokenResult(
+      token: (json['token'] ?? '') as String,
+      expiresAt: DateTime.tryParse(json['expiresAt'] as String? ?? ''),
+      streamingParams: rawParams is Map
+          ? rawParams.map((k, v) => MapEntry(k.toString(), v.toString()))
+          : const {},
+    );
+  }
+}
+
 class AudioApi {
   final Dio _dio;
   AudioApi(this._dio);
+
+  /// Mint a short-lived Deepgram token for live streaming transcription.
+  Future<DeepgramTokenResult> deepgramToken() async {
+    try {
+      final res = await _dio.post('/audio/deepgram-token');
+      return DeepgramTokenResult.fromJson(res.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
 
   /// Step 1: Upload audio file → returns audio file ID (NOT a note).
   Future<AudioUploadResult> upload({
@@ -106,6 +142,7 @@ class AudioApi {
     List<Map<String, dynamic>>? sectionSettings,
     String? patientContext,
     String? treatmentPlan,
+    List<String>? templateSections,
   }) async {
     try {
       final res = await _dio.post(
@@ -117,6 +154,7 @@ class AudioApi {
           if (sectionSettings != null) 'sectionSettings': sectionSettings,
           if (patientContext != null) 'patientContext': patientContext,
           if (treatmentPlan != null) 'treatmentPlan': treatmentPlan,
+          if (templateSections != null) 'templateSections': templateSections,
         },
         options: Options(
           receiveTimeout: const Duration(minutes: 5),

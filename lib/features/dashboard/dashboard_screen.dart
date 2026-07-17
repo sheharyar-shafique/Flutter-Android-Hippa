@@ -6,8 +6,9 @@ import 'package:intl/intl.dart';
 import '../../core/models/dashboard_stats.dart';
 import '../../core/models/note.dart';
 import '../../core/theme/app_theme.dart';
-import '../../widgets/app_drawer.dart';
+import '../../widgets/app_shell.dart';
 import '../auth/auth_controller.dart';
+import '../templates/templates_controller.dart';
 import 'dashboard_controller.dart';
 
 class DashboardScreen extends ConsumerWidget {
@@ -18,35 +19,7 @@ class DashboardScreen extends ConsumerWidget {
     final user = ref.watch(authControllerProvider).user;
     final data = ref.watch(dashboardControllerProvider);
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
-      drawer: const AppDrawer(),
-      appBar: AppBar(
-        backgroundColor: AppColors.slate900.withValues(alpha: 0.95),
-        title: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                gradient: kEmeraldGradient,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.auto_awesome, size: 16, color: Colors.white),
-            ),
-            const SizedBox(width: 10),
-            const Text('Pronote', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh, color: Colors.white70),
-            onPressed: () => ref.read(dashboardControllerProvider.notifier).refresh(),
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
+    return AppShell(
       body: SafeArea(
         child: RefreshIndicator(
           color: AppColors.emerald400,
@@ -248,28 +221,28 @@ class _StatsGrid extends StatelessWidget {
       children: [
         _StatCard(
           icon: Icons.description_outlined,
-          color: AppColors.emerald400,
+          gradient: const [AppColors.emerald400, AppColors.teal500],
           value: loading ? '—' : '${stats.totalNotes}',
           label: 'TOTAL NOTES',
           trend: stats.notesTrendPct,
         ),
         _StatCard(
           icon: Icons.calendar_today_outlined,
-          color: const Color(0xFF818CF8),
+          gradient: const [Color(0xFF60A5FA), Color(0xFF6366F1)],
           value: loading ? '—' : '${stats.notesThisWeek}',
           label: 'THIS WEEK',
           trend: stats.weekTrendPct,
         ),
         _StatCard(
           icon: Icons.access_time,
-          color: const Color(0xFFA78BFA),
+          gradient: const [Color(0xFFA78BFA), Color(0xFFA855F7)],
           value: loading ? '—' : _fmtTime(stats.avgNoteSeconds),
           label: 'AVG. TIME',
           trend: stats.timeTrendPct,
         ),
         _StatCard(
           icon: Icons.trending_up,
-          color: AppColors.warning,
+          gradient: const [Color(0xFFFBBF24), Color(0xFFF97316)],
           value: loading || stats.accuracyPct <= 0 ? '—' : '${stats.accuracyPct.toStringAsFixed(1)}%',
           label: 'ACCURACY',
           trend: stats.accuracyTrendPct,
@@ -281,14 +254,14 @@ class _StatsGrid extends StatelessWidget {
 
 class _StatCard extends StatelessWidget {
   final IconData icon;
-  final Color color;
+  final List<Color> gradient;
   final String value;
   final String label;
   final double trend;
 
   const _StatCard({
     required this.icon,
-    required this.color,
+    required this.gradient,
     required this.value,
     required this.label,
     required this.trend,
@@ -313,13 +286,24 @@ class _StatCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(10),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: gradient,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: gradient.first.withValues(alpha: 0.3),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-                child: Icon(icon, color: color, size: 17),
+                child: Icon(icon, color: Colors.white, size: 18),
               ),
               if (show)
                 Container(
@@ -365,12 +349,18 @@ class _QuickActionsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Same five workflows, gradients, and copy as web quickActions.
     const actions = [
-      _QA(Icons.mic, 'Capture', 'Record visit', Color(0xFF34D399), '/capture'),
-      _QA(Icons.chat_bubble_outline, 'Dictation', 'Dictate notes', Color(0xFF818CF8), '/dictation'),
-      _QA(Icons.upload_outlined, 'Upload', 'Upload audio', Color(0xFF60A5FA), '/upload'),
-      _QA(Icons.description_outlined, 'Notes', 'Browse all', Color(0xFFFB7185), '/notes'),
-      _QA(Icons.dashboard_customize_outlined, 'Templates', 'Manage templates', Color(0xFFF59E0B), '/templates'),
+      _QA(Icons.mic, 'Capture', 'Record visit',
+          [Color(0xFF34D399), Color(0xFF14B8A6)], '/capture'),
+      _QA(Icons.chat_bubble_outline, 'Dictation', 'Dictate notes',
+          [Color(0xFFA78BFA), Color(0xFFA855F7)], '/dictation'),
+      _QA(Icons.upload_outlined, 'Upload', 'Upload audio',
+          [Color(0xFF60A5FA), Color(0xFF6366F1)], '/upload'),
+      _QA(Icons.description_outlined, 'Notes', 'Browse all',
+          [Color(0xFFFB7185), Color(0xFFEC4899)], '/notes'),
+      _QA(Icons.dashboard_customize_outlined, 'Templates', 'Manage templates',
+          [Color(0xFFFBBF24), Color(0xFFF97316)], '/templates'),
     ];
 
     return SizedBox(
@@ -399,13 +389,24 @@ class _QuickActionsRow extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Container(
-                        width: 42,
-                        height: 42,
+                        width: 46,
+                        height: 46,
                         decoration: BoxDecoration(
-                          color: a.color.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(12),
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: a.gradient,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: a.gradient.first.withValues(alpha: 0.3),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-                        child: Icon(a.icon, color: a.color, size: 20),
+                        child: Icon(a.icon, color: Colors.white, size: 20),
                       ),
                       const SizedBox(height: 8),
                       Text(a.label, style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700)),
@@ -427,9 +428,9 @@ class _QA {
   final IconData icon;
   final String label;
   final String sub;
-  final Color color;
+  final List<Color> gradient;
   final String route;
-  const _QA(this.icon, this.label, this.sub, this.color, this.route);
+  const _QA(this.icon, this.label, this.sub, this.gradient, this.route);
 }
 
 // ── Recent Clinical Notes Table ─────────────────────────────────
@@ -504,7 +505,7 @@ class _RecentNotesTable extends StatelessWidget {
       );
 }
 
-class _NoteRow extends StatelessWidget {
+class _NoteRow extends ConsumerWidget {
   final ClinicalNote note;
   const _NoteRow({required this.note});
 
@@ -526,12 +527,29 @@ class _NoteRow extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final dateStr = DateFormat('MMM d, y').format(note.createdAt);
     final status = note.status;
     final patient = note.patientName ?? 'Unknown';
     final initial = patient.isNotEmpty ? patient[0].toUpperCase() : '?';
-    final type = note.templateId ?? 'Note';
+    // Resolve the template id to its display name (mirrors web
+    // templateDisplayName): built-ins + the user's synced custom templates,
+    // never the raw "custom-1778..." id.
+    final tplId = note.templateId ?? '';
+    final resolved = ref
+        .watch(templatesControllerProvider)
+        .allTemplates
+        .where((t) => t.id == tplId)
+        .firstOrNull;
+    final type = resolved?.name ??
+        (tplId.startsWith('custom-')
+            ? 'Custom Template'
+            : tplId.isEmpty
+                ? 'Note'
+                : tplId
+                    .split(RegExp(r'[-_]'))
+                    .map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1))
+                    .join(' '));
 
     return InkWell(
       onTap: () => context.push('/notes/${note.id}'),

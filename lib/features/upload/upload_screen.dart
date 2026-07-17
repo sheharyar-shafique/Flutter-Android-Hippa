@@ -6,7 +6,10 @@ import 'package:go_router/go_router.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/audio_api.dart';
 import '../../core/api/notes_api.dart';
+import '../../core/data/section_defaults.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
+import '../templates/templates_controller.dart';
 
 class UploadScreen extends ConsumerStatefulWidget {
   const UploadScreen({super.key});
@@ -50,7 +53,22 @@ class _UploadScreenState extends ConsumerState<UploadScreen> {
       final transcriptText = transcription.transcription.trim();
       if (transcriptText.isEmpty) { setState(() { _error = 'No speech detected in the audio file.'; _uploading = false; }); return; }
       setState(() => _statusMsg = 'Generating clinical note with AI…');
-      final noteResult = await audioApi.generateNote(transcription: transcriptText, template: _template, patientName: _patientCtrl.text.trim().isEmpty ? null : _patientCtrl.text.trim());
+      // Resolve the template so its formatting preferences reach the AI —
+      // synthesized defaults for built-ins (mirrors web UploadPage).
+      final resolvedTpl = ref
+          .read(templatesControllerProvider)
+          .allTemplates
+          .where((t) => t.id == _template)
+          .firstOrNull;
+      final effectiveSettings = resolvedTpl?.sectionSettings ??
+          buildDefaultSectionSettings(resolvedTpl?.sections);
+      final noteResult = await audioApi.generateNote(
+        transcription: transcriptText,
+        template: _template,
+        patientName: _patientCtrl.text.trim().isEmpty ? null : _patientCtrl.text.trim(),
+        sectionSettings: effectiveSettings.isEmpty ? null : effectiveSettings.map((s) => s.toJson()).toList(),
+        templateSections: resolvedTpl?.sections,
+      );
       setState(() => _statusMsg = 'Saving note…');
       final createdNote = await notesApi.create(patientName: _patientCtrl.text.trim().isEmpty ? 'Unknown Patient' : _patientCtrl.text.trim(), dateOfService: DateTime.now().toIso8601String().split('T')[0], template: _template, content: noteResult.content, transcription: transcriptText);
       setState(() { _uploading = false; _progress = 1; });
@@ -65,15 +83,10 @@ class _UploadScreenState extends ConsumerState<UploadScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 32), children: [
         // Header
         Row(children: [
-          GestureDetector(onTap: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-            child: Container(width: 36, height: 36, decoration: BoxDecoration(color: const Color(0x0DFFFFFF), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x1AFFFFFF))),
-              child: const Icon(Icons.arrow_back, color: Colors.white, size: 18))),
-          const SizedBox(width: 14),
           const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Upload Audio', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900)),
             Text("Upload a pre-recorded audio file and we'll transcribe it into clinical notes.", style: TextStyle(color: AppColors.slate400, fontSize: 12)),

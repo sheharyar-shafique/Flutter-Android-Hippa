@@ -9,6 +9,7 @@ import '../../core/api/patients_api.dart';
 import '../../core/models/note.dart';
 import '../../core/models/patient.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import 'patient_storage.dart';
 
 /// Mirrors frontend/src/pages/PatientPage.tsx — header + 5 tabs (Overview,
@@ -37,8 +38,7 @@ class PatientDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final patientAsync = ref.watch(_patientProvider(patientId));
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: patientAsync.when(
           loading: () => const Center(child: CircularProgressIndicator(color: AppColors.emerald400)),

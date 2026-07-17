@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/models/note.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import 'notes_controller.dart';
 
 class NotesListScreen extends ConsumerStatefulWidget {
@@ -52,8 +53,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     final completed = allNotes.where((n) => n.status == NoteStatus.completed || n.status == NoteStatus.ready).length;
     final signed = allNotes.where((n) => n.status == NoteStatus.signed).length;
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: Column(
           children: [
@@ -63,19 +63,6 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
               child: Row(
                 children: [
                   // Back button
-                  GestureDetector(
-                    onTap: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-                    child: Container(
-                      width: 36, height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color(0x0DFFFFFF),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0x1AFFFFFF)),
-                      ),
-                      child: const Icon(Icons.arrow_back, color: Colors.white, size: 18),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -474,10 +461,31 @@ class _NoteRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      note.patientName ?? 'Unknown Patient',
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 14.5, fontWeight: FontWeight.w700),
+                    Row(
+                      children: [
+                        // Unread dot — mirrors the web's indicator on unread notes.
+                        if (!note.isRead) ...[
+                          Container(
+                            width: 7, height: 7,
+                            decoration: const BoxDecoration(
+                              color: AppColors.emerald400,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            note.patientName ?? 'Unknown Patient',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: note.isRead ? AppColors.slate300 : Colors.white,
+                              fontSize: 14.5,
+                              fontWeight: note.isRead ? FontWeight.w600 : FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 3),
                     Row(

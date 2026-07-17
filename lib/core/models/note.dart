@@ -271,6 +271,10 @@ class ClinicalNote {
   final DateTime? signedAt;
   final String? signedBy;
 
+  /// Read/unread tracking (backend `is_read`). New notes start unread; the
+  /// editor marks them read on first open via PATCH /notes/:id/read.
+  final bool isRead;
+
   ClinicalNote({
     required this.id,
     required this.title,
@@ -286,6 +290,7 @@ class ClinicalNote {
     this.durationSeconds,
     this.signedAt,
     this.signedBy,
+    this.isRead = false,
   });
 
   bool get isSigned => status == NoteStatus.signed;
@@ -331,6 +336,7 @@ class ClinicalNote {
           ? DateTime.tryParse(json['signedAt'] as String)
           : null,
       signedBy: json['signedBy'] as String?,
+      isRead: json['isRead'] == true,
     );
   }
 
@@ -341,6 +347,7 @@ class ClinicalNote {
     NoteStatus? status,
     DateTime? updatedAt,
     DateTime? signedAt,
+    bool? isRead,
   }) {
     return ClinicalNote(
       id: id,
@@ -357,6 +364,7 @@ class ClinicalNote {
       updatedAt: updatedAt ?? DateTime.now(),
       signedAt: signedAt ?? this.signedAt,
       signedBy: signedBy,
+      isRead: isRead ?? this.isRead,
     );
   }
 }

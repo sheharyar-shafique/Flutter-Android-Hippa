@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/models/patient.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import 'patients_controller.dart';
 
 // Pink/magenta gradient used for the header icon and buttons
@@ -190,8 +191,7 @@ class _PatientsListScreenState extends ConsumerState<PatientsListScreen> {
     final controller = ref.read(patientsControllerProvider.notifier);
     final patients = state.patients;
 
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(
         child: Column(
           children: [
@@ -201,19 +201,6 @@ class _PatientsListScreenState extends ConsumerState<PatientsListScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  GestureDetector(
-                    onTap: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-                    child: Container(
-                      width: 36, height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color(0x0DFFFFFF),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0x1AFFFFFF)),
-                      ),
-                      child: const Icon(Icons.arrow_back, color: Colors.white, size: 18),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
                   // Icon + Title
                   Container(
                     width: 44, height: 44,

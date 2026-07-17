@@ -62,6 +62,21 @@ class NotesListController extends StateNotifier<NotesListState> {
     await refresh();
   }
 
+  /// Mark a note as read: optimistic local flip + fire-and-forget API call.
+  /// Mirrors the web store's markNoteAsRead.
+  Future<void> markRead(String id) async {
+    state = state.copyWith(
+      notes: state.notes
+          .map((n) => n.id == id ? n.copyWith(isRead: true) : n)
+          .toList(),
+    );
+    try {
+      await _api.markRead(id);
+    } catch (_) {
+      // Non-fatal — the flag syncs on next refresh.
+    }
+  }
+
   Future<void> delete(String id) async {
     final previous = state.notes;
     state = state.copyWith(notes: previous.where((n) => n.id != id).toList());

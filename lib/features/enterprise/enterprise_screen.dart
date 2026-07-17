@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../widgets/app_shell.dart';
 import '../auth/auth_controller.dart';
 
 class EnterpriseScreen extends ConsumerStatefulWidget {
@@ -23,15 +23,10 @@ class _EnterpriseScreenState extends ConsumerState<EnterpriseScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgPrimary,
+    return AppShell(
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 32), children: [
         // Header
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          GestureDetector(onTap: () => context.canPop() ? context.pop() : context.go('/dashboard'),
-            child: Container(width: 36, height: 36, decoration: BoxDecoration(color: const Color(0x0DFFFFFF), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x1AFFFFFF))),
-              child: const Icon(Icons.arrow_back, color: Colors.white, size: 18))),
-          const SizedBox(width: 12),
           Container(width: 44, height: 44, decoration: BoxDecoration(color: const Color(0xFFF59E0B).withValues(alpha: 0.18), borderRadius: BorderRadius.circular(14)),
             child: const Icon(Icons.star, color: Color(0xFFF59E0B), size: 22)),
           const SizedBox(width: 12),
