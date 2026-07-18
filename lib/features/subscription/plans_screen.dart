@@ -1,6 +1,3 @@
-import 'dart:io' show Platform;
-
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,14 +8,6 @@ import '../../core/api/billing_api.dart';
 import '../../core/models/plan.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/auth_controller.dart';
-
-/// On iOS we hide the Stripe button — Apple's payment policy lets us redirect
-/// out for a B2B medical service, but PayPal's web checkout is the cleaner
-/// option that keeps us out of App Review trouble.
-bool get _stripeAllowed {
-  if (kIsWeb) return true;
-  return Platform.isAndroid;
-}
 
 class PlansScreen extends ConsumerStatefulWidget {
   const PlansScreen({super.key});
@@ -38,15 +27,13 @@ class _PlansScreenState extends ConsumerState<PlansScreen> {
       return;
     }
 
-    final provider = await _showPaymentSheet(plan);
-    if (provider == null) return;
-
+    // Stripe is the only payment provider (PayPal removed per client
+    // requirement) — go straight to Stripe's secure checkout, same as web.
     setState(() => _busyPlanId = plan.id);
 
     try {
       final session = await ref.read(billingApiProvider).startCheckout(
             planId: plan.id,
-            provider: provider,
           );
 
       final uri = Uri.parse(session.url);
@@ -66,76 +53,6 @@ class _PlansScreenState extends ConsumerState<PlansScreen> {
     } finally {
       if (mounted) setState(() => _busyPlanId = null);
     }
-  }
-
-  Future<CheckoutProvider?> _showPaymentSheet(Plan plan) {
-    return showModalBottomSheet<CheckoutProvider>(
-      context: context,
-      backgroundColor: AppColors.slate800,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(
-                    color: AppColors.slate500,
-                    borderRadius: BorderRadius.circular(50),
-                  ),
-                ),
-              ),
-              Text(
-                plan.name,
-                style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Pick how you\'d like to pay',
-                style: const TextStyle(color: AppColors.slate400, fontSize: 13),
-              ),
-              const SizedBox(height: 18),
-              if (_stripeAllowed)
-                _PaymentMethodRow(
-                  icon: Icons.credit_card,
-                  label: 'Credit / Debit card',
-                  sub: 'Visa · Mastercard · Amex via Stripe',
-                  color: AppColors.info,
-                  onTap: () => Navigator.pop(ctx, CheckoutProvider.stripe),
-                ),
-              _PaymentMethodRow(
-                icon: Icons.account_balance_wallet_outlined,
-                label: 'PayPal',
-                sub: 'Pay from your PayPal balance or linked card',
-                color: const Color(0xFF003087),
-                onTap: () => Navigator.pop(ctx, CheckoutProvider.paypal),
-              ),
-              const SizedBox(height: 12),
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.lock_outline, size: 13, color: AppColors.slate400),
-                  SizedBox(width: 6),
-                  Text(
-                    'Payment is secured by Stripe / PayPal — we never see your card details.',
-                    style: TextStyle(color: AppColors.slate400, fontSize: 11),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   void _showCompleteOnReturnHint() {
@@ -400,65 +317,3 @@ class _PlanCard extends StatelessWidget {
   }
 }
 
-class _PaymentMethodRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String sub;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _PaymentMethodRow({
-    required this.icon,
-    required this.label,
-    required this.sub,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Material(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.cardBorder),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(icon, color: color, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(label, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 2),
-                      Text(sub, style: const TextStyle(color: AppColors.slate400, fontSize: 11.5)),
-                    ],
-                  ),
-                ),
-                const Icon(Icons.chevron_right, color: AppColors.slate400),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}

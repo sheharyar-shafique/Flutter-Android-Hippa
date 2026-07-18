@@ -48,7 +48,7 @@ class _PronoteAppState extends ConsumerState<PronoteApp> with WidgetsBindingObse
   }
 
   /// When the user comes back to the app — typically after completing a
-  /// Stripe / PayPal checkout in their browser — re-fetch /auth/me so the
+  /// Stripe checkout in their browser — re-fetch /auth/me so the
   /// fresh subscription status flows into the UI immediately.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
