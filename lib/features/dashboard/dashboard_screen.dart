@@ -217,7 +217,9 @@ class _StatsGrid extends StatelessWidget {
       crossAxisCount: 2,
       crossAxisSpacing: 10,
       mainAxisSpacing: 10,
-      childAspectRatio: 1.55,
+      // Sized for the 40px gradient icon tile + value + label (1.55 overflowed
+      // by ~4px once the tiles grew to match the web).
+      childAspectRatio: 1.38,
       children: [
         _StatCard(
           icon: Icons.description_outlined,
@@ -364,7 +366,8 @@ class _QuickActionsRow extends StatelessWidget {
     ];
 
     return SizedBox(
-      height: 110,
+      // Fits the 46px gradient tile + title + subtitle (110 overflowed by ~7px).
+      height: 126,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: actions.length,
