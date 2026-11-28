@@ -38,6 +38,10 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+          # Reuse downloaded Gradle/Maven dependencies between runs, so a
+          # build rarely needs Maven Central (which rate-limits GitHub's
+          # shared runners with "429 Too Many Requests").
+          cache: 'gradle'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -88,7 +92,21 @@ jobs:
           if [ -n "$API_BASE_URL" ]; then
             EXTRA_ARGS+=("--dart-define=API_BASE_URL=$API_BASE_URL")
           fi
-          flutter build appbundle --release --build-number="$BUILD_NUMBER" "${EXTRA_ARGS[@]}"
+          # Retry with a pause: the usual failure here is a temporary
+          # "429 Too Many Requests" from Maven Central while Gradle downloads
+          # its tools. Flutter's own retry fires after 100ms, which is too soon.
+          for attempt in 1 2 3; do
+            if flutter build appbundle --release --build-number="$BUILD_NUMBER" "${EXTRA_ARGS[@]}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::Build failed 3 times. If the log shows '429 Too Many Requests', Maven Central is rate-limiting GitHub - run the workflow again later."
+              exit 1
+            fi
+            WAIT=$((attempt * 90))
+            echo "Build attempt $attempt failed (often a temporary Maven Central rate limit). Retrying in ${WAIT}s..."
+            sleep "$WAIT"
+          done
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
 
       - name: Check the bundle is signed with the upload key (not the debug key)
