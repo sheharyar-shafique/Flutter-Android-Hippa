@@ -10,6 +10,7 @@ import '../../core/data/default_templates.dart';
 import '../../core/data/section_defaults.dart';
 import '../../core/models/note.dart';
 import '../../core/models/template.dart';
+import '../../core/platform/screen_awake.dart';
 import 'deepgram_recorder.dart';
 
 /// Mirrors the web's MIN/MAX/WARNING constants in CapturePage.tsx (lines 26-34)
@@ -144,7 +145,16 @@ class RecordingController extends StateNotifier<RecordingState> {
   RecordingController({required AudioApi api, required NotesApi notes})
       : _api = api,
         _notes = notes,
-        super(const RecordingState());
+        super(const RecordingState()) {
+    // Hold the screen on while audio is captured or the note is being
+    // generated, so an auto-lock can't cut the mic mid-visit.
+    addListener((s) => ScreenAwake.set(_keepsScreenOn(s.phase)), fireImmediately: false);
+  }
+
+  static bool _keepsScreenOn(RecordingPhase phase) =>
+      phase == RecordingPhase.recording ||
+      phase == RecordingPhase.finalising ||
+      phase == RecordingPhase.uploading;
 
   final AudioApi _api;
   final NotesApi _notes;
@@ -457,6 +467,7 @@ class RecordingController extends StateNotifier<RecordingState> {
   void dispose() {
     _ticker?.cancel();
     _deepgram?.dispose();
+    ScreenAwake.set(false);
     super.dispose();
   }
 }

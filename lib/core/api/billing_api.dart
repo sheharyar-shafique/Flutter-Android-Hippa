@@ -3,6 +3,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api_client.dart';
 
+/// Whether signed-in users may be sent to Stripe checkout from the app.
+///
+/// OFF by default. Google Play requires Google Play Billing for
+/// subscriptions sold inside an app; the only exception is Google's US
+/// external-payments program, which must be enrolled in through Play
+/// Console first. With this off, users subscribe on pronoteai.com and the
+/// app picks up the new plan automatically when it comes back to the
+/// foreground (main.dart refreshes /auth/me on resume).
+///
+/// Turn on only after enrolling:
+///   flutter build appbundle --dart-define=ENABLE_EXTERNAL_CHECKOUT=true
+const bool kExternalCheckoutEnabled = bool.fromEnvironment('ENABLE_EXTERNAL_CHECKOUT');
+
 /// What the backend returns when we ask it to start a checkout.
 /// `url` is what we open in the system browser; `provider` and
 /// `sessionId` are returned for later reconciliation.

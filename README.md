@@ -125,11 +125,63 @@ flutter build appbundle --release
 
 ---
 
+## Releasing to Google Play
+
+Play builds come from the **Build Android Release (Google Play)** workflow
+(`.github/workflows/build-android-release.yml`). It produces a signed
+`pronote-<build>.aab`, the file you upload in Play Console.
+
+### One-time: upload key + GitHub secrets
+
+1. Create the upload keystore (needs a JDK; Android Studio ships one in
+   `C:\Program Files\Android\Android Studio\jbr\bin`):
+
+   ```powershell
+   keytool -genkeypair -v -keystore pronote-upload.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   ```
+
+   **Back up the `.jks` file and both passwords** (password manager +
+   encrypted cloud copy). Never commit them.
+
+2. Copy the keystore as base64:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("pronote-upload.jks")) | Set-Clipboard
+   ```
+
+3. In GitHub → Settings → Secrets and variables → Actions, add:
+   `ANDROID_KEYSTORE_BASE64` (the clipboard), `ANDROID_KEYSTORE_PASSWORD`,
+   `ANDROID_KEY_ALIAS` (`upload`), `ANDROID_KEY_PASSWORD`.
+
+### Every release
+
+Actions tab → **Build Android Release (Google Play)** → **Run workflow** →
+download the `pronote-play-bundle` artifact → upload the `.aab` in Play
+Console. The version code increases automatically on every run
+(100 + run number).
+
+### Store-build switches (`--dart-define`)
+
+| Define | Default | Purpose |
+| --- | --- | --- |
+| `API_BASE_URL` | `https://api.pronoteai.com/api` (production, AWS) | Backend URL. Set the repo variable `API_BASE_URL` to change it for CI builds. |
+| `ENABLE_EXTERNAL_CHECKOUT` | `false` | Shows Stripe checkout in the app. Leave off unless enrolled in Google Play's US external-payments program — otherwise Play requires Google Play Billing. |
+
+### Google Sign-In
+
+Add the SHA-1 of **both** the upload key and the Play **app signing** key
+(Play Console → Test and release → App integrity) to the Android OAuth
+client for `com.pronoteai.medical` in Google Cloud Console. Without them,
+"Continue with Google" fails on Play installs.
+
+---
+
 ## Backend
 
 Backend lives in the [Pronote-AI-Medical-Scribe](https://github.com/sheharyar-shafique/Pronote-AI-Medical-Scribe)
-repo. The Flutter app points at the production Render deployment by default —
-override with `--dart-define=API_BASE_URL=...` if you spin up a local backend.
+repo. The Flutter app points at the production backend
+(`https://api.pronoteai.com/api`, on AWS) by default — override with
+`--dart-define=API_BASE_URL=...` if you spin up a local backend.
 
 To switch to a local backend:
 

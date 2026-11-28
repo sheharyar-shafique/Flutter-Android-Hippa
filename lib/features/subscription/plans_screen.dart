@@ -27,6 +27,10 @@ class _PlansScreenState extends ConsumerState<PlansScreen> {
       return;
     }
 
+    // Purchases are off in the store build (Google Play payments policy) —
+    // the buttons aren't shown, this is just a guard. See billing_api.dart.
+    if (!kExternalCheckoutEnabled) return;
+
     // Stripe is the only payment provider (PayPal removed per client
     // requirement) — go straight to Stripe's secure checkout, same as web.
     setState(() => _busyPlanId = plan.id);
@@ -95,6 +99,9 @@ class _PlansScreenState extends ConsumerState<PlansScreen> {
   Widget build(BuildContext context) {
     final user = ref.watch(authControllerProvider).user;
     final currentPlanId = user?.subscriptionPlan;
+    // Signed-out visitors can always start the free trial (sign-up, no card).
+    // Signed-in users can only buy here when external checkout is enabled.
+    final canSelect = user == null || kExternalCheckoutEnabled;
 
     return Scaffold(
       backgroundColor: AppColors.bgPrimary,
@@ -119,12 +126,36 @@ class _PlansScreenState extends ConsumerState<PlansScreen> {
               style: TextStyle(color: AppColors.slate400, fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: 18),
+            if (!canSelect) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.cardBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.cardBorder),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline, color: AppColors.slate400, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        "Plans can't be purchased or changed in the app. If your plan changes, Pronote updates automatically the next time you open it.",
+                        style: TextStyle(color: AppColors.slate400, fontSize: 12.5, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             ...kPlans.map((plan) => Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: _PlanCard(
                     plan: plan,
                     busy: _busyPlanId == plan.id,
                     isCurrent: currentPlanId == plan.id,
+                    canSelect: canSelect,
                     onSelect: () => _onSelectPlan(plan),
                   ),
                 )),
@@ -168,12 +199,14 @@ class _PlanCard extends StatelessWidget {
   final Plan plan;
   final bool busy;
   final bool isCurrent;
+  final bool canSelect;
   final VoidCallback onSelect;
 
   const _PlanCard({
     required this.plan,
     required this.busy,
     required this.isCurrent,
+    required this.canSelect,
     required this.onSelect,
   });
 
@@ -256,6 +289,7 @@ class _PlanCard extends StatelessWidget {
               ),
             ),
           ),
+          if (isCurrent || canSelect) ...[
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
@@ -311,6 +345,7 @@ class _PlanCard extends StatelessWidget {
                             : const Text('Start free trial'),
                       ),
           ),
+          ],
         ],
       ),
     );

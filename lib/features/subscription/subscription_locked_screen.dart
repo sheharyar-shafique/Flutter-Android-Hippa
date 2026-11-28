@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api/billing_api.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/auth_controller.dart';
 
@@ -40,13 +41,31 @@ class SubscriptionLockedScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    user == null
-                        ? 'Reactivate your Pronote subscription to continue using the app.'
-                        : "Hi ${user.name.split(' ').first}, your subscription is currently inactive. Reactivate to keep recording clinical visits.",
+                    kExternalCheckoutEnabled
+                        ? (user == null
+                            ? 'Reactivate your Pronote subscription to continue using the app.'
+                            : "Hi ${user.name.split(' ').first}, your subscription is currently inactive. Reactivate to keep recording clinical visits.")
+                        // No purchase call-to-action in the store build
+                        // (Google Play payments policy — see billing_api.dart).
+                        : (user == null
+                            ? "Your Pronote subscription is inactive. Plans can't be purchased in the app."
+                            : "Hi ${user.name.split(' ').first}, your subscription is currently inactive. Plans can't be purchased in the app — once your subscription is active again, tap Refresh."),
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: AppColors.slate400, fontSize: 14, height: 1.5),
                   ),
                   const SizedBox(height: 28),
+                  if (!kExternalCheckoutEnabled)
+                    SizedBox(
+                      width: double.infinity,
+                      height: 54,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Refresh'),
+                        onPressed: () =>
+                            ref.read(authControllerProvider.notifier).refreshUser(),
+                      ),
+                    ),
+                  if (kExternalCheckoutEnabled)
                   SizedBox(
                     width: double.infinity,
                     height: 54,

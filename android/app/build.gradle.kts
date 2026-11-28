@@ -39,7 +39,9 @@ android {
     defaultConfig {
         applicationId = "com.pronoteai.medical"
         minSdk = 24
-        targetSdk = 35
+        // Google Play requires new apps and updates to target Android 16
+        // (API 36) since Aug 31, 2026.
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

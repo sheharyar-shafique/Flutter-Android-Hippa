@@ -1,0 +1,128 @@
+name: Build Android Release (Google Play)
+
+# Builds the release-signed Android App Bundle (.aab) to upload to
+# Google Play Console. Separate from build-android.yml (the sideload APK)
+# so the signing key is only used for builds meant for the store.
+#
+# Run it from the Actions tab ("Run workflow"), or push a tag like v1.2.0.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64    base64 of the upload keystore (.jks file)
+#   ANDROID_KEYSTORE_PASSWORD  keystore (store) password
+#   ANDROID_KEY_ALIAS          key alias used when the keystore was created
+#   ANDROID_KEY_PASSWORD       key password
+#
+# Optional repository variable (Settings → Secrets and variables → Actions → Variables):
+#   API_BASE_URL               backend URL baked into the build. When unset,
+#                              the default in lib/core/api/api_client.dart is used.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write    # needed to attach the AAB to a Release on tag push
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Write signing config from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Signing secrets are missing. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD (see README → Releasing to Google Play)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > android/app/upload-keystore.jks
+          # Fail early with a clear message if the keystore or password is wrong.
+          keytool -list -keystore android/app/upload-keystore.jks -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null
+          # android/app/build.gradle.kts reads this file (it is gitignored).
+          {
+            echo "storeFile=upload-keystore.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
+
+      - name: Build release App Bundle
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: |
+          # Every upload to Play needs a higher versionCode than the last one.
+          # Use the workflow run number (always increasing), offset past the
+          # build number already in pubspec.yaml (1.2.0+7).
+          BUILD_NUMBER=$((100 + GITHUB_RUN_NUMBER))
+          EXTRA_ARGS=()
+          if [ -n "$API_BASE_URL" ]; then
+            EXTRA_ARGS+=("--dart-define=API_BASE_URL=$API_BASE_URL")
+          fi
+          flutter build appbundle --release --build-number="$BUILD_NUMBER" "${EXTRA_ARGS[@]}"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Check the bundle is signed with the upload key (not the debug key)
+        run: |
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          CERT=$(keytool -printcert -jarfile "$AAB")
+          echo "$CERT" | grep -E "Owner:|SHA1:|SHA256:"
+          if echo "$CERT" | grep -q "CN=Android Debug"; then
+            echo "::error::The bundle is debug-signed. Google Play will reject it."
+            exit 1
+          fi
+          cp "$AAB" "build/app/outputs/bundle/release/pronote-${BUILD_NUMBER}.aab"
+
+      - name: Upload AAB as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pronote-play-bundle
+          path: build/app/outputs/bundle/release/pronote-${{ env.BUILD_NUMBER }}.aab
+          retention-days: 90
+
+      - name: Attach AAB to a GitHub Release (only on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Pronote Android ${{ github.ref_name }} (Play Store bundle)
+          body: |
+            Release-signed Android App Bundle for upload to Google Play Console.
+            Built from commit ${{ github.sha }}.
+          files: build/app/outputs/bundle/release/pronote-${{ env.BUILD_NUMBER }}.aab
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove signing files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties

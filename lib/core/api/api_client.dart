@@ -2,7 +2,19 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-const String kApiBaseUrl = 'https://api.pronoteai.com/api';
+/// Backend origin — the production AWS backend, same as the website.
+///
+/// NOTE (Nov 2026): api.pronoteai.com currently points at an AWS load
+/// balancer that no longer exists, so the website and this app can't log in
+/// until that DNS record / AWS environment is fixed.
+///
+/// Override at build time without touching code, e.g. to test against the
+/// older Render deployment:
+///   flutter run --dart-define=API_BASE_URL=https://pronote-ai-medical-scribe.onrender.com/api
+const String kApiBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'https://api.pronoteai.com/api',
+);
 const String kTokenStorageKey = 'pronote_auth_token';
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {

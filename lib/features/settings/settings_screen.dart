@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/api/billing_api.dart';
 import '../../core/api/users_api.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/app_shell.dart';
@@ -30,9 +31,12 @@ class SettingsScreen extends ConsumerWidget {
             _SettingsTile(
               icon: Icons.workspace_premium_outlined,
               label: user?.subscriptionPlan?.replaceAll('_', ' ').toUpperCase() ?? 'No active plan',
+              // No "upgrade" call to action unless in-app checkout is allowed
+              // (Google Play payments policy — see billing_api.dart).
               sub: user?.isTrial == true && user?.trialDaysLeft != null
-                  ? '${user!.trialDaysLeft} day${user.trialDaysLeft == 1 ? '' : 's'} left in trial — tap to upgrade'
-                  : 'View or change your plan',
+                  ? '${user!.trialDaysLeft} day${user.trialDaysLeft == 1 ? '' : 's'} left in trial'
+                      '${kExternalCheckoutEnabled ? ' — tap to upgrade' : ''}'
+                  : (kExternalCheckoutEnabled ? 'View or change your plan' : 'View plans'),
               color: AppColors.warning,
               onTap: () => context.push('/plans'),
             ),

@@ -8,16 +8,17 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Foreground service so dictation continues when the app is backgrounded -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- No FOREGROUND_SERVICE / FOREGROUND_SERVICE_MICROPHONE: the app has no
+         foreground service, and declaring those makes Play Console demand a
+         foreground-service declaration + demo video. Recording instead keeps
+         the screen awake (MainActivity "pronote/screen" channel), so the mic
+         stays in the foreground for the whole visit. Re-add them only together
+         with a real foreground service. POST_NOTIFICATIONS and WAKE_LOCK were
+         removed too: nothing in the app posts notifications or holds a wake
+         lock (FLAG_KEEP_SCREEN_ON needs no permission). -->
 
     <!-- File picking for audio uploads (Android 13+ uses scoped media perms) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-
-    <!-- Push notifications (Android 13+) -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Mic is the only audio input we use; required:true hides the app on
          Play Store from devices without a mic, which is correct for a scribe. -->

@@ -9,6 +9,7 @@ import '../../core/api/api_client.dart';
 import '../../core/api/audio_api.dart';
 import '../../core/api/notes_api.dart';
 import '../../core/data/section_defaults.dart';
+import '../../core/platform/screen_awake.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/app_shell.dart';
 import '../templates/templates_controller.dart';
@@ -33,10 +34,17 @@ class _DictationScreenState extends ConsumerState<DictationScreen> {
   String _template = 'soap';
 
   @override
-  void initState() { super.initState(); _initSTT(); }
+  void initState() {
+    super.initState();
+    // Keep the screen on while this screen is open so dictation isn't cut
+    // off by an auto-lock (see ScreenAwake).
+    ScreenAwake.set(true);
+    _initSTT();
+  }
 
   @override
   void dispose() {
+    ScreenAwake.set(false);
     _transcriptCtrl.dispose();
     _patientCtrl.dispose();
     if (_listening) _stt.stop();
