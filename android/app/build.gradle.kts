@@ -37,7 +37,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.pronoteai.medical"
+        // Google Play app ID. "com.pronoteai.medical" is already taken on
+        // Google Play, so the store app uses com.pronoteai.app. (The Kotlin
+        // namespace/package above stays com.pronoteai.medical — it is
+        // internal and doesn't have to match.) Never change this again once
+        // the app is published.
+        applicationId = "com.pronoteai.app"
         minSdk = 24
         // Google Play requires new apps and updates to target Android 16
         // (API 36) since Aug 31, 2026.

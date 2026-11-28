@@ -171,7 +171,7 @@ Console. The version code increases automatically on every run
 
 Add the SHA-1 of **both** the upload key and the Play **app signing** key
 (Play Console → Test and release → App integrity) to the Android OAuth
-client for `com.pronoteai.medical` in Google Cloud Console. Without them,
+client for `com.pronoteai.app` (the Play app ID) in Google Cloud Console. Without them,
 "Continue with Google" fails on Play installs.
 
 ---
