@@ -31,6 +31,7 @@ import '../../features/text_to_note/text_to_note_screen.dart';
 import '../../features/templates/template_editor_screen.dart';
 import '../../features/templates/templates_screen.dart';
 import '../../features/upload/upload_screen.dart';
+import 'back_navigation.dart';
 
 const _kPublicPaths = {
   '/',
@@ -62,7 +63,7 @@ final routerProvider = Provider<GoRouter>((ref) {
   // the latest auth state via `ref.read` each time it runs. Result: same
   // GoRouter instance, fresh auth check on every navigation, no flash
   // back to the landing page.
-  return GoRouter(
+  final router = GoRouter(
     initialLocation: '/',
     refreshListenable: _AuthListenable(ref),
     redirect: (context, state) {
@@ -95,63 +96,86 @@ final routerProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       // Public surfaces
-      GoRoute(path: '/', builder: (_, __) => const LandingScreen()),
-      GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
-      GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
-      GoRoute(path: '/signup', builder: (_, __) => const SignupScreen()),
-      GoRoute(path: '/forgot-password', builder: (_, __) => const ForgotPasswordScreen()),
-      GoRoute(path: '/subscription-locked', builder: (_, __) => const SubscriptionLockedScreen()),
+      _page('/', (_) => const LandingScreen()),
+      _page('/splash', (_) => const SplashScreen()),
+      _page('/login', (_) => const LoginScreen()),
+      _page('/signup', (_) => const SignupScreen()),
+      _page('/forgot-password', (_) => const ForgotPasswordScreen()),
+      _page('/subscription-locked', (_) => const SubscriptionLockedScreen()),
 
       // Legal / info (reachable from landing footer + settings links)
-      GoRoute(path: '/privacy', builder: (_, __) => const PrivacyScreen()),
-      GoRoute(path: '/terms', builder: (_, __) => const TermsScreen()),
-      GoRoute(path: '/hipaa-baa', builder: (_, __) => const HipaaBaaScreen()),
-      GoRoute(path: '/delete-account', builder: (_, __) => const DeleteAccountInfoScreen()),
-      GoRoute(path: '/enterprise', builder: (_, __) => const EnterpriseScreen()),
-      GoRoute(path: '/help', builder: (_, __) => const HelpCenterScreen()),
-      GoRoute(path: '/plans', builder: (_, __) => const PlansScreen()),
+      _page('/privacy', (_) => const PrivacyScreen()),
+      _page('/terms', (_) => const TermsScreen()),
+      _page('/hipaa-baa', (_) => const HipaaBaaScreen()),
+      _page('/delete-account', (_) => const DeleteAccountInfoScreen()),
+      _page('/enterprise', (_) => const EnterpriseScreen()),
+      _page('/help', (_) => const HelpCenterScreen()),
+      _page('/plans', (_) => const PlansScreen()),
 
       // Authenticated app surfaces
-      GoRoute(path: '/dashboard', builder: (_, __) => const DashboardScreen()),
-      GoRoute(path: '/capture', builder: (_, __) => const CaptureScreen()),
-      GoRoute(path: '/dictation', builder: (_, __) => const DictationScreen()),
-      GoRoute(path: '/text-to-note', builder: (_, __) => const TextToNoteScreen()),
-      GoRoute(path: '/upload', builder: (_, __) => const UploadScreen()),
-      GoRoute(path: '/notes', builder: (_, __) => const NotesListScreen()),
-      GoRoute(
-        path: '/notes/:id',
-        builder: (_, state) => NoteEditorScreen(noteId: state.pathParameters['id']!),
+      _page('/dashboard', (_) => const DashboardScreen()),
+      _page('/capture', (_) => const CaptureScreen()),
+      _page('/dictation', (_) => const DictationScreen()),
+      _page('/text-to-note', (_) => const TextToNoteScreen()),
+      _page('/upload', (_) => const UploadScreen()),
+      _page('/notes', (_) => const NotesListScreen()),
+      _page(
+        '/notes/:id',
+        (state) => NoteEditorScreen(noteId: state.pathParameters['id']!),
       ),
-      GoRoute(path: '/patients', builder: (_, __) => const PatientsListScreen()),
-      GoRoute(
-        path: '/patients/:id',
-        builder: (_, state) => PatientDetailScreen(patientId: state.pathParameters['id']!),
+      _page('/patients', (_) => const PatientsListScreen()),
+      _page(
+        '/patients/:id',
+        (state) => PatientDetailScreen(patientId: state.pathParameters['id']!),
       ),
-      GoRoute(path: '/templates', builder: (_, __) => const TemplatesScreen()),
-      GoRoute(path: '/templates/new', builder: (_, __) => const TemplateEditorScreen()),
-      GoRoute(
-        path: '/templates/:id/edit',
-        builder: (_, state) => TemplateEditorScreen(templateId: state.pathParameters['id']!),
+      _page('/templates', (_) => const TemplatesScreen()),
+      _page('/templates/new', (_) => const TemplateEditorScreen()),
+      _page(
+        '/templates/:id/edit',
+        (state) => TemplateEditorScreen(templateId: state.pathParameters['id']!),
       ),
-      GoRoute(path: '/analytics', builder: (_, __) => const AnalyticsScreen()),
-      GoRoute(path: '/team', builder: (_, __) => const TeamScreen()),
-      GoRoute(path: '/admin', builder: (_, __) => const AdminScreen()),
-      GoRoute(path: '/settings', builder: (_, __) => const SettingsScreen()),
+      _page('/analytics', (_) => const AnalyticsScreen()),
+      _page('/team', (_) => const TeamScreen()),
+      _page('/admin', (_) => const AdminScreen()),
+      _page('/settings', (_) => const SettingsScreen()),
     ],
-    errorBuilder: (context, state) => Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'Page not found:\n${state.uri}',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white70),
+    errorBuilder: (context, state) => SystemBackScope(
+      child: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'Page not found:\n${state.uri}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70),
+            ),
           ),
         ),
       ),
     ),
   );
+
+  // Record every page the router shows, so the system back button can return
+  // to the previous one (see back_navigation.dart).
+  final history = ref.read(backHistoryProvider);
+  ref.onDispose(attachBackHistory(router, history));
+
+  // Signing in or out changes which pages are reachable: start a fresh trail.
+  ref.listen(authControllerProvider, (previous, next) {
+    if (previous?.isAuthenticated != next.isAuthenticated) history.clear();
+  });
+
+  return router;
 });
+
+/// A page of the app. Every page is wrapped in [SystemBackScope], which has to
+/// sit INSIDE the page's own route for the Android back button to reach it.
+GoRoute _page(String path, Widget Function(GoRouterState state) build) {
+  return GoRoute(
+    path: path,
+    builder: (context, state) => SystemBackScope(child: build(state)),
+  );
+}
 
 class _AuthListenable extends ChangeNotifier {
   _AuthListenable(this._ref) {
