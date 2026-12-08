@@ -76,8 +76,18 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8: shrink, optimise and obfuscate the Java/Kotlin code and drop
+            // unused resources. Google Play requires this ("DEX code
+            // optimization": at least 25% by Feb 2027) — with R8 off the app
+            // scored 1% for obfuscation. These are also Flutter's own defaults
+            // for release builds. App-specific keep rules go in
+            // proguard-rules.pro (next to this file).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
