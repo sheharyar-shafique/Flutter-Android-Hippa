@@ -143,8 +143,18 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen>
 
     // Auto-navigate to the new note when generation completes — then reset so
     // returning to Capture shows a fresh form (mirrors web handleStopRecording).
+    //
+    // Act ONLY on the transition into `done`. clearPatient() below changes the
+    // state while the phase is still `done` (reset() is async and only swaps
+    // the state after its first await), and every state change re-runs this
+    // listener synchronously. Without the `prev` check the listener re-entered
+    // itself until the stack overflowed: hundreds of refresh() + go() calls
+    // for ONE note, which could freeze the app ("Pronote isn't responding").
     ref.listen<RecordingState>(recordingControllerProvider, (prev, next) {
-      if (next.phase == RecordingPhase.done && next.createdNote != null) {
+      final justFinished = next.phase == RecordingPhase.done &&
+          next.createdNote != null &&
+          prev?.phase != RecordingPhase.done;
+      if (justFinished) {
         final id = next.createdNote!.id;
         ref.read(recordingControllerProvider.notifier).reset();
         ref.read(recordingControllerProvider.notifier).clearPatient();
