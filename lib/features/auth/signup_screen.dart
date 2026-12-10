@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/platform/store_rules.dart';
 import '../../core/theme/app_theme.dart';
 import 'auth_controller.dart';
 import 'widgets/auth_scaffold.dart';
@@ -153,6 +154,8 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
               children: [
                 // Google sign-up — uses the same native Google Sign-In
                 // flow as login, backend handles create-or-login.
+                // Not shown on iOS (see store_rules.dart).
+                if (!hideGoogleSignIn) ...[
                 _GoogleButton(
                   onTap: () async {
                     final ok = await ref
@@ -178,6 +181,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                 const SizedBox(height: 14),
                 const _OrDivider(label: 'or sign up with email'),
                 const SizedBox(height: 14),
+                ],
 
                 _FieldLabel('Full Name'),
                 _StyledField(

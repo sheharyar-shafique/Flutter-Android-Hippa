@@ -31,6 +31,7 @@ import '../../features/text_to_note/text_to_note_screen.dart';
 import '../../features/templates/template_editor_screen.dart';
 import '../../features/templates/templates_screen.dart';
 import '../../features/upload/upload_screen.dart';
+import '../platform/store_rules.dart';
 import 'back_navigation.dart';
 
 const _kPublicPaths = {
@@ -71,6 +72,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       if (auth.initialising) return '/splash';
 
       final loc = state.matchedLocation;
+
+      // iOS: the landing page (pricing, "start free trial") and the plans
+      // page are never shown — see store_rules.dart.
+      if (hidePlansAndPricing && (loc == '/' || loc == '/plans')) {
+        if (!auth.isAuthenticated) return '/login';
+        return auth.subscriptionLocked ? '/subscription-locked' : '/dashboard';
+      }
       final isAuthRoute = loc == '/login' || loc == '/signup' || loc == '/forgot-password';
       final isLockedRoute = loc == '/subscription-locked';
 

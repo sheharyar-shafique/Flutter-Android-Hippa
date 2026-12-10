@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/billing_api.dart';
 import '../../core/api/users_api.dart';
+import '../../core/platform/store_rules.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/app_shell.dart';
 import '../auth/auth_controller.dart';
@@ -26,6 +27,8 @@ class SettingsScreen extends ConsumerWidget {
                 style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900)),
             const SizedBox(height: 16),
             if (user != null) _ProfileCard(name: user.name, email: user.email, specialty: user.specialty, initial: user.initial),
+            // No plan / pricing surface on iOS (see store_rules.dart).
+            if (!hidePlansAndPricing) ...[
             const SizedBox(height: 18),
             const _SectionHeader(title: 'Subscription'),
             _SettingsTile(
@@ -40,6 +43,7 @@ class SettingsScreen extends ConsumerWidget {
               color: AppColors.warning,
               onTap: () => context.push('/plans'),
             ),
+            ],
 
             const SizedBox(height: 18),
             const _SectionHeader(title: 'Account'),

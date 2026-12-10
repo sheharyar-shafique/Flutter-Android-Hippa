@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/store_rules.dart';
 import '../../core/theme/app_theme.dart';
 import 'auth_controller.dart';
 
@@ -188,7 +189,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                     const SizedBox(height: 24),
 
-                    // ── Google button ──
+                    // ── Google button + divider (not on iOS — see store_rules.dart) ──
+                    if (!hideGoogleSignIn) ...[
                     _GoogleButton(onPressed: () async {
                       final ok = await ref
                           .read(authControllerProvider.notifier)
@@ -228,6 +230,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
 
                     const SizedBox(height: 20),
+                    ],
 
                     // ── Form ──
                     Form(

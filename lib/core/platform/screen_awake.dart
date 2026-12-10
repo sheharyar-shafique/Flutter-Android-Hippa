@@ -8,9 +8,10 @@ import 'package:flutter/services.dart';
 /// Holding the screen on keeps the app in the foreground for the whole
 /// session, with no extra Play Console declarations.
 ///
-/// Backed by the "pronote/screen" channel in MainActivity.kt
-/// (FLAG_KEEP_SCREEN_ON — needs no permission). On platforms without the
-/// channel (iOS for now, tests) calls are silently ignored.
+/// Backed by the "pronote/screen" channel: MainActivity.kt on Android
+/// (FLAG_KEEP_SCREEN_ON — needs no permission) and AppDelegate.swift on iOS
+/// (isIdleTimerDisabled). Where the channel is missing (tests) calls are
+/// silently ignored.
 class ScreenAwake {
   ScreenAwake._();
 
