@@ -35,7 +35,7 @@ on:
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -131,6 +131,12 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
           echo "Uploaded build ${BUILD_NUMBER}. It appears in App Store Connect → TestFlight after Apple finishes processing (usually 10-30 minutes)."
+
+      - name: Wait for Apple to process the build
+        run: |
+          # Apple can accept the upload and then discard the build, and only
+          # says so by email. This shows the outcome here.
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check_build_processed.py
 
       - name: Remove the API key
         if: always()
