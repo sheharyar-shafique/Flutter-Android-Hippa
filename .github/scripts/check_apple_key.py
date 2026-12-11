@@ -88,16 +88,39 @@ except Exception as exc:  # malformed key
 
 
 def get(path, params):
+    """Returns (status, payload). Status 0 means Apple could not be reached."""
     url = "https://api.appstoreconnect.apple.com" + path + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return resp.status, json.load(resp)
-    except urllib.error.HTTPError as err:
+    for attempt in range(1, 5):
         try:
-            return err.code, json.load(err)
-        except Exception:
-            return err.code, {}
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as err:
+            if err.code >= 500 and attempt < 4:
+                time.sleep(10 * attempt)
+                continue
+            try:
+                return err.code, json.load(err)
+            except Exception:
+                return err.code, {}
+        except Exception as exc:  # timeout, DNS, connection reset
+            print(f"note: Apple's API did not answer (attempt {attempt} of 4: {type(exc).__name__}).")
+            time.sleep(10 * attempt)
+    return 0, {}
+
+
+def hand_over():
+    """Gives the cleaned values to the later steps."""
+    key_dir = os.path.join(os.environ["RUNNER_TEMP"], "keys")
+    os.makedirs(key_dir, exist_ok=True)
+    key_path = os.path.join(key_dir, f"AuthKey_{key_id}.p8")
+    with open(key_path, "w", newline="\n") as fh:
+        fh.write(p8)
+    os.chmod(key_path, 0o600)
+    for value in (key_id, issuer_id, team_id):
+        print(f"::add-mask::{value}")
+    with open(os.environ["GITHUB_ENV"], "a") as fh:
+        fh.write(f"ASC_KEY_ID={key_id}\nASC_ISSUER_ID={issuer_id}\nASC_TEAM_ID={team_id}\nASC_KEY_PATH={key_path}\n")
 
 
 def details(payload):
@@ -108,6 +131,12 @@ def details(payload):
 
 
 status, data = get("/v1/bundleIds", {"limit": 200, "fields[bundleIds]": "identifier,seedId"})
+if status == 0:
+    # A slow network must not stop the build: the key's format is fine, so
+    # carry on and let Xcode be the judge.
+    print("::warning::Apple's API could not be reached, so the key was not checked this time. Continuing with the build.")
+    hand_over()
+    sys.exit(0)
 if status == 401:
     fail(
         "Apple rejected the API key (401). The Key ID, Issuer ID and .p8 file do not belong "
@@ -152,14 +181,4 @@ if status == 200:
 else:
     print(f"note: could not check the app record ({status}): {details(data)}")
 
-# Hand the cleaned values to the later steps.
-key_dir = os.path.join(os.environ["RUNNER_TEMP"], "keys")
-os.makedirs(key_dir, exist_ok=True)
-key_path = os.path.join(key_dir, f"AuthKey_{key_id}.p8")
-with open(key_path, "w", newline="\n") as fh:
-    fh.write(p8)
-os.chmod(key_path, 0o600)
-for value in (key_id, issuer_id, team_id):
-    print(f"::add-mask::{value}")
-with open(os.environ["GITHUB_ENV"], "a") as fh:
-    fh.write(f"ASC_KEY_ID={key_id}\nASC_ISSUER_ID={issuer_id}\nASC_TEAM_ID={team_id}\nASC_KEY_PATH={key_path}\n")
+hand_over()
