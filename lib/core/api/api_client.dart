@@ -17,6 +17,24 @@ const String kApiBaseUrl = String.fromEnvironment(
 );
 const String kTokenStorageKey = 'pronote_auth_token';
 
+/// Goes up by one each time the server rejects the session token. The auth
+/// controller listens to it and signs the user out.
+final sessionExpiredProvider = StateProvider<int>((ref) => 0);
+
+/// True when the server refused the request because the session token is
+/// missing, expired or invalid.
+///
+/// A 401 alone is not enough: the server also answers 401 for a wrong
+/// password (login, change password). Treating those as an expired session
+/// used to delete the token of a user who only mistyped their current
+/// password.
+bool isSessionRejection(Response<dynamic>? response) {
+  if (response?.statusCode != 401) return false;
+  final data = response?.data;
+  final error = data is Map ? data['error'] : null;
+  return error == 'Invalid token' || error == 'No token provided';
+}
+
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
   return const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -44,8 +62,11 @@ final apiClientProvider = Provider<Dio>((ref) {
       handler.next(options);
     },
     onError: (e, handler) async {
-      if (e.response?.statusCode == 401) {
+      if (isSessionRejection(e.response)) {
         await storage.delete(key: kTokenStorageKey);
+        // Tell the auth controller, so the app goes to the login page
+        // instead of staying on a page where every request fails.
+        ref.read(sessionExpiredProvider.notifier).state++;
       }
       handler.next(e);
     },

@@ -65,6 +65,17 @@ class AuthApi {
     }
   }
 
+  /// Exchanges the current, still valid token for a fresh one that lasts
+  /// another full session (see session_token.dart).
+  Future<String> refreshToken() async {
+    try {
+      final res = await _dio.post('/auth/refresh');
+      return (res.data as Map<String, dynamic>)['token'] as String;
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
   Future<void> forgotPassword(String email) async {
     try {
       await _dio.post('/auth/forgot-password', data: {'email': email});
